@@ -15,6 +15,16 @@ from app.services.sessions import get_session_service
 
 
 @pytest.fixture
+def anyio_backend() -> str:
+    """Run ``@pytest.mark.anyio`` tests on asyncio only.
+
+    anyio's pytest plugin defaults to asyncio *and* trio; the backend has no trio
+    support, so only the asyncio loop should run.
+    """
+    return "asyncio"
+
+
+@pytest.fixture
 def client() -> Iterator[TestClient]:
     get_session_service().reset()
     # Using TestClient as a context manager runs the app's lifespan hooks.

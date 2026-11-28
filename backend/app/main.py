@@ -13,6 +13,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.errors import register_exception_handlers
 from app.api.router import api_router
+from app.browser.engine import get_browser_engine
 from app.core.config import settings
 
 
@@ -20,11 +21,13 @@ from app.core.config import settings
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Startup/shutdown hooks.
 
-    Day 1: nothing to start. Later days open the database pool (Day 6) and the
-    Playwright browser (Day 3) here, and close them on shutdown — so resources
-    are created once per process instead of once per request.
+    Nothing is started here on purpose: Chromium takes about a second to launch and
+    a session-creation request never needs it, so the engine starts on first use.
+    What must happen here is the shutdown side — a browser left running would keep
+    the process and its child processes alive. Day 6 adds the database pool.
     """
     yield
+    await get_browser_engine().stop()
 
 
 def create_app() -> FastAPI:

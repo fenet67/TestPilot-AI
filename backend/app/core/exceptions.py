@@ -31,3 +31,15 @@ class SessionNotFoundError(AppError):
 
     def __init__(self, session_id: UUID) -> None:
         super().__init__(f"Session '{session_id}' was not found.")
+
+
+class NavigationTimeoutError(AppError):
+    """The target accepted the request but did not finish loading in time."""
+
+    status_code = 504
+
+
+class NavigationFailedError(AppError):
+    """The browser could not load the target (DNS, TLS, connection, crash)."""
+
+    status_code = 502

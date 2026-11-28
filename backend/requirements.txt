@@ -1,6 +1,9 @@
-# Runtime dependencies — Day 1
-# Only what the application actually needs right now is listed here.
+# Runtime dependencies
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.34,<1.0
 pydantic>=2.10,<3.0
 pydantic-settings>=2.7,<3.0
+
+# Day 3: browser automation. The Chromium binary itself is not a pip package:
+# run `python -m playwright install chromium` once per machine (see README).
+playwright>=1.49,<2.0

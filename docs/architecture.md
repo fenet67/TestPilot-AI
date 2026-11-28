@@ -70,7 +70,7 @@ app/
   core/           configuration, logging, security utilities
   services/       business logic (sessions, planning, evaluation)      [later]
   agent/          the execution loop and its state machine             [later]
-  browser/        Playwright engine + tool implementations             [later]
+  browser/        Playwright engine (observation)                      [Day 3]
   db/             SQLAlchemy models, engine, repositories              [later]
 ```
 
@@ -84,6 +84,11 @@ Day 1 implemented `api`, `schemas` and `core`. Day 2 adds `services/` with the s
 routes now delegate to it, and the in-memory dict inside it is the single thing Day 6 replaces with a
 database repository. A `main.py` app factory (rather than a module-level app with side effects) keeps
 tests and future background workers able to build their own instance.
+
+Day 3 adds `browser/`: a Playwright engine that opens a URL and returns a capped observation
+(title, headings, interactive elements, console errors, failed requests). Deliberately no actions —
+clicking and typing arrive on Day 4 as individually validated tools, because "what happened" and
+"what we did" must never be confused in the evidence trail.
 
 ---
 
@@ -168,7 +173,9 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 - **Untrusted input:** page text is passed to the model as data with explicit delimiters, and never as
   instructions. Tool calls are validated regardless of what the page said.
 - **SSRF:** resolve the hostname first, reject private/loopback/link-local ranges and non-HTTP schemes,
-  re-check every redirect hop. Same rule for any URL the model proposes.
+  re-check every redirect hop. Same rule for any URL the model proposes. Implemented as two layers:
+  a text-only check when a session is created, then a per-request guard inside the browser context
+  (Day 3) that sees redirects and subresources a single pre-flight check never could.
 - **Containment:** the browser runs with a fixed tool set, per-action timeouts, and no download or
   file-system access. No shell, no `eval`, no arbitrary Python from model output.
 - **Secrets:** server-side only, read from the environment, never echoed in responses or logs.
@@ -191,15 +198,28 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 | 2 | `extra="forbid"` on request models | A typo'd field fails loudly instead of being silently dropped |
 | 2 | In-memory store behind `SessionService` | Lets Day 2 ship a real API without pretending persistence exists |
 | 2 | Each exception carries its own `status_code` | Keeps the error handler a single line; no status code is declared in two places |
+| 3 | Chromium launched lazily, one per process, one context per observation | Sessions rarely need a browser; a context gives cookie/storage isolation far cheaper than a browser per run |
+| 3 | URL policy split: text-only at session creation, DNS + per-request at navigation | Creation must not touch the network, and a redirect or page-declared URL is invisible to a one-time check |
+| 3 | Service workers blocked in the observation context | Their requests bypass Playwright routing, which is the layer enforcing the SSRF guard |
+| 3 | Observations are capped schemas, not DOM dumps | The same payload has to fit an LLM prompt (Day 8) and a database row (Day 6) |
+| 3 | Engine observes only; no click/fill yet | Each action needs its own validation and timeout before it can be trusted |
 
 ---
 
 ## 9. Deliberately not built yet
 
-Database, Redis, Celery, Docker, auth, LLM calls and browser automation all arrive on their scheduled
+Database, Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their scheduled
 days. Sessions live in process memory, so they vanish on restart and are not shared between workers.
-The target-URL policy checks the URL's shape and literal host; hostname *resolution* is checked at
-navigation time, because a DNS name can point at a private address.
+
+The Day 3 browser engine is not yet reachable from the API — no route calls it, so it is exercised by
+its tests only. Navigating to a URL the *operator* supplies has a known residual gap: DNS can change
+between our resolution and Chromium's (rebinding), and a browser-level private-network block is the
+real fix, scheduled with the action layer. Screenshots and the accessibility tree are not captured
+yet; the observation is text and element labels only.
+
+One implementation consequence: document requests are fetched with redirects disabled so every hop can be
+vetted, which means document bodies are buffered rather than streamed. That is fine for inspection and
+would need revisiting before any large downloadable is allowed.
 
 The frontend still renders the Day 1 placeholder screen with a live backend health probe; the real
 dashboard replaces it on Day 5.
