@@ -70,7 +70,7 @@ app/
   core/           configuration, logging, security utilities
   services/       business logic (sessions, planning, evaluation)      [later]
   agent/          the execution loop and its state machine             [later]
-  browser/        Playwright engine (observation)                      [Day 3]
+  browser/        Playwright engine (observation + actions)           [Day 3–4]
   db/             SQLAlchemy models, engine, repositories              [later]
 ```
 
@@ -89,6 +89,12 @@ Day 3 adds `browser/`: a Playwright engine that opens a URL and returns a capped
 (title, headings, interactive elements, console errors, failed requests). Deliberately no actions —
 clicking and typing arrive on Day 4 as individually validated tools, because "what happened" and
 "what we did" must never be confused in the evidence trail.
+
+Day 4 adds that action layer in the same module: `perform(url, action)` carries out exactly one of
+three schema-validated actions (click, fill, press) and returns the page as it is afterwards. The
+action is a closed discriminated union, its target uses a four-kind grammar checked in `core`, and its
+key name comes from a fixed vocabulary — so no model output reaches Playwright as free text. The engine
+still only reports evidence; it just has one more verb.
 
 ---
 
@@ -176,8 +182,10 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
   re-check every redirect hop. Same rule for any URL the model proposes. Implemented as two layers:
   a text-only check when a session is created, then a per-request guard inside the browser context
   (Day 3) that sees redirects and subresources a single pre-flight check never could.
-- **Containment:** the browser runs with a fixed tool set, per-action timeouts, and no download or
-  file-system access. No shell, no `eval`, no arbitrary Python from model output.
+- **Containment:** the browser runs with a fixed tool set (observe, click, fill, press — nothing
+  else), per-action timeouts and no download or file-system access. Action targets and key names are
+  validated against closed grammars before Playwright sees them. No shell, no `eval`, no arbitrary
+  Python or JavaScript from model output.
 - **Secrets:** server-side only, read from the environment, never echoed in responses or logs.
 - **Budget:** every session is capped, so a hostile page cannot run up an unbounded LLM bill.
 
@@ -203,6 +211,12 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 | 3 | Service workers blocked in the observation context | Their requests bypass Playwright routing, which is the layer enforcing the SSRF guard |
 | 3 | Observations are capped schemas, not DOM dumps | The same payload has to fit an LLM prompt (Day 8) and a database row (Day 6) |
 | 3 | Engine observes only; no click/fill yet | Each action needs its own validation and timeout before it can be trusted |
+| 4 | Actions are a closed discriminated union of schemas | The model can only express click/fill/press; an unknown tool fails validation instead of falling through to something generic |
+| 4 | Target grammar (`text`/`css`/`label`/`placeholder`) lives in `core` | Selectors are model output; parsing them in one pure, tested place stops raw strings reaching Playwright |
+| 4 | Key names come from a fixed vocabulary | `press` becomes real keyboard events, so an unchecked string is a way to make the browser do something unintended |
+| 4 | Per-action timeout, 250 ms–15 s, separate from the navigation timeout | A missing element should fail one action in seconds, not consume the session's budget |
+| 4 | `perform` returns the post-action observation; a fill records its length, not its text | Before/after is what proves an action had an effect; recording typed text would put passwords into evidence that is stored and sent to a model |
+| 4 | Duplicate target matches resolve to the first match | Strict mode turns two identical buttons into an error the agent cannot resolve on its own; the post-action observation is the check |
 
 ---
 
@@ -211,11 +225,12 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 Database, Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their scheduled
 days. Sessions live in process memory, so they vanish on restart and are not shared between workers.
 
-The Day 3 browser engine is not yet reachable from the API — no route calls it, so it is exercised by
-its tests only. Navigating to a URL the *operator* supplies has a known residual gap: DNS can change
-between our resolution and Chromium's (rebinding), and a browser-level private-network block is the
-real fix, scheduled with the action layer. Screenshots and the accessibility tree are not captured
-yet; the observation is text and element labels only.
+The browser engine and its actions are not yet reachable from the API — no route calls them, so they
+are exercised by tests only until the agent loop arrives. Navigating to a URL the *operator* supplies
+has a known residual gap: DNS can change between our resolution and Chromium's (rebinding), and a
+browser-level private-network block is still the missing piece. Each action restarts from the target
+URL, because there is no session state to continue from yet (Day 5–6). Screenshots and the
+accessibility tree are not captured yet; the observation is text and element labels only.
 
 One implementation consequence: document requests are fetched with redirects disabled so every hop can be
 vetted, which means document bodies are buffered rather than streamed. That is fine for inspection and

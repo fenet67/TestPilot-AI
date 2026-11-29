@@ -43,3 +43,24 @@ class NavigationFailedError(AppError):
     """The browser could not load the target (DNS, TLS, connection, crash)."""
 
     status_code = 502
+
+
+class ActionTimeoutError(AppError):
+    """The element never became actionable within the action's own timeout.
+
+    A 504 rather than a 500: the site (or a slow third-party script) is the reason the
+    action ran out of time, not a defect in this service.
+    """
+
+    status_code = 504
+
+
+class ActionFailedError(AppError):
+    """The action could not be performed on this page: no match, or not interactable.
+
+    A 400 because the request asked for an element this page does not offer — the same
+    class of mistake as an invalid target, and something the agent can retry with a
+    different target rather than a reason to crash the run.
+    """
+
+    status_code = 400

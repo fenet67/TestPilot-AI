@@ -8,9 +8,9 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 3 of a 21-day build — foundation, the testing-session API and the Playwright browser
-engine. Nothing below is claimed to work until it is implemented, tested and recorded in the daily
-report.
+**Status:** Day 4 of a 21-day build — foundation, the testing-session API, the Playwright browser
+engine and its validated actions. Nothing below is claimed to work until it is implemented, tested and
+recorded in the daily report.
 
 ---
 
@@ -45,12 +45,16 @@ TestPilot-AI/
 │   │   │       └── sessions.py  # POST/GET /api/v1/sessions
 │   │   ├── browser/
 │   │   │   ├── dom.py           # in-page script: compact DOM summary
-│   │   │   └── engine.py        # Chromium lifecycle + navigation + evidence
+│   │   │   ├── engine.py        # Chromium lifecycle, observation, actions
+│   │   │   └── locators.py      # validated target → Playwright locator
 │   │   ├── core/
 │   │   │   ├── config.py        # validated settings from env
 │   │   │   ├── exceptions.py    # expected domain errors
+│   │   │   ├── keyboard.py      # allowed key names for the press action
+│   │   │   ├── targets.py       # target grammar for browser actions
 │   │   │   └── url_policy.py    # target-URL checks (SSRF, incl. per-request guard)
 │   │   ├── schemas/
+│   │   │   ├── actions.py       # the three validated browser actions
 │   │   │   ├── health.py        # API contract for health
 │   │   │   ├── observation.py   # what the browser reported for one page
 │   │   │   └── session.py       # API contract for sessions
@@ -58,6 +62,8 @@ TestPilot-AI/
 │   │       └── sessions.py      # session logic + in-memory store (DB on Day 6)
 │   ├── tests/
 │   │   ├── conftest.py
+│   │   ├── test_action_specs.py
+│   │   ├── test_browser_actions.py
 │   │   ├── test_browser_engine.py
 │   │   ├── test_health.py
 │   │   ├── test_navigation_policy.py
@@ -87,7 +93,8 @@ tools), `db/` (models, migrations) and `workers/` (background jobs).
 
 Sessions are stored in memory until Day 6 adds PostgreSQL, so they are lost on restart. Error
 bodies use FastAPI's standard `{"detail": ...}` shape: `422` for a malformed body, `400` for a
-refused target, `404` for a missing session, `502`/`504` for a target the browser could not load.
+refused target or an action that could not be performed, `404` for a missing session, `502`/`504` for
+a target the browser could not load or an element that never became actionable.
 
 ---
 
@@ -104,8 +111,8 @@ refused target, `404` for a missing session, `502`/`504` for a target the browse
 | `console_errors` | `console.error` output and uncaught page exceptions |
 | `failed_requests` | Network-level failures plus 4xx/5xx responses, with status and error text |
 
-Every list is capped, so the payload is safe to feed to an LLM or store in a database row. The engine
-is observation-only: it does not click, type or assert yet (Day 4).
+Every list is capped, so the payload is safe to feed to an LLM or store in a database row. `observe`
+changes nothing; actions (Day 4, below) are the only thing that does.
 
 Design choices worth knowing:
 
@@ -113,6 +120,38 @@ Design choices worth knowing:
 - Each observation gets a fresh browser context — no cookies or storage carry over between targets.
 - Every request the page makes is re-checked by the URL policy, which is how redirects into a private
   network are refused. Service workers are blocked because their requests bypass that check.
+
+---
+
+## Browser actions (Day 4)
+
+`BrowserEngine.perform(url, action)` opens the page, performs **one** validated action and returns the
+page as it is afterwards (`ActionResult.observation`), so comparing it with a prior `observe` shows
+exactly what the action changed.
+
+| Action | Fields | What it does |
+| --- | --- | --- |
+| `ClickAction` | `target`, `timeout_ms` | One click on one element |
+| `FillAction` | `target`, `value`, `timeout_ms` | Replaces one field's value |
+| `PressAction` | `key`, optional `target`, `timeout_ms` | One key or chord, on an element or the page |
+
+`target` is not a free-form selector. It is a small grammar, validated before a browser is launched:
+
+| Kind | Example | Matches |
+| --- | --- | --- |
+| `text` | `text=Add to cart` | Element by visible text |
+| `css` | `css=#submit` | A raw CSS selector |
+| `label` | `label=Email address` | Form control by its label |
+| `placeholder` | `placeholder=Search products` | Input by placeholder |
+
+`key` is checked against a fixed vocabulary (named keys plus `Control`/`Shift`/`Alt`/`Meta`) rather
+than passed through. Each action's `timeout_ms` defaults to 5 s and is bounded to 250 ms–15 s, so a
+missing element fails one action in seconds instead of stalling a run. Duplicate matches resolve to the
+first one, deterministically; the post-action observation is what shows whether the intended element
+was the one that changed.
+
+`ActionResult` records the action, its target and — for a fill — the number of characters typed, never
+the text, because filling a password field is normal and evidence is stored and sent to a model.
 
 ---
 
@@ -167,10 +206,11 @@ cd backend
 
 TestPilot AI will only test sites the operator owns or is authorised to test. Controls implemented so
 far: SSRF protection that checks the URL's shape, blocks private/loopback/link-local literals, resolves
-hostnames before navigating and re-checks every request (so redirects are covered), plus browser
-isolation (fresh context, blocked service workers, no downloads). Still to come, per
-`docs/architecture.md`: per-session timeouts and action caps, tool-argument validation, and no
-arbitrary shell or Python execution by the model.
+hostnames before navigating and re-checks every request (so redirects are covered); a closed action set
+(click, fill, press — nothing else) whose targets and key names are validated against fixed grammars
+before Playwright sees them, each with its own bounded timeout; and browser isolation (fresh context,
+blocked service workers, no downloads). Still to come, per `docs/architecture.md`: per-session timeouts
+and action caps, and no arbitrary shell or Python execution by the model.
 
 ---
 
