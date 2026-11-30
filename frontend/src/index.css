@@ -6,35 +6,40 @@
    @theme, so `bg-card`, `text-muted-foreground` and `border-border` are the only
    surface names used in components. */
 
+/* Espresso (#3E2723, darkened), petal pink (#F4C9D6) and ivory (#F5F0E6)
+   mixed across surfaces, text and accents — pink is not just a highlight. */
 :root {
-  --background: #0a0b0e;
-  --foreground: #e8ebf0;
-  --card: #101318;
-  --card-foreground: #e8ebf0;
-  --muted: #161b22;
-  --muted-foreground: #8b93a1;
-  --border: #222833;
-  --input: #2a3140;
-  --primary: #6d8cff;
-  --primary-foreground: #07080b;
-  --ring: rgba(109, 140, 255, 0.55);
+  --background: #120b09;
+  --foreground: #f5f0e6;
+  --card: #221715;
+  --card-foreground: #f5f0e6;
+  --muted: #2f1e1c;
+  --muted-foreground: #cdb8b0;
+  --border: #4a3330;
+  --input: #553b37;
+  --primary: #f4c9d6;
+  --primary-foreground: #2a1a17;
+  --info: #8fb3ff;
+  --ring: rgba(244, 201, 214, 0.55);
 
   color-scheme: dark;
 }
 
+/* Light theme: ivory paper, espresso ink, espresso buttons. */
 @media (prefers-color-scheme: light) {
   :root {
-    --background: #f6f7f9;
-    --foreground: #14171c;
-    --card: #ffffff;
-    --card-foreground: #14171c;
-    --muted: #eef0f4;
-    --muted-foreground: #5b6472;
-    --border: #e1e5eb;
-    --input: #d6dbe3;
-    --primary: #3b5bdb;
-    --primary-foreground: #ffffff;
-    --ring: rgba(59, 91, 219, 0.4);
+    --background: #f5f0e6;
+    --foreground: #2a1a17;
+    --card: #fffcf6;
+    --card-foreground: #2a1a17;
+    --muted: #ede2d6;
+    --muted-foreground: #6b574d;
+    --border: #decbbc;
+    --input: #cfb7a6;
+    --primary: #3e2723;
+    --primary-foreground: #f5f0e6;
+    --info: #2c5fd0;
+    --ring: rgba(62, 39, 35, 0.35);
 
     color-scheme: light;
   }
@@ -51,9 +56,12 @@
   --color-input: var(--input);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-info: var(--info);
   --color-ring: var(--ring);
 
-  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  /* Emoji fonts are named explicitly so glyphs render on every Windows build. */
+  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial,
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
 
   --animate-fade-in: fade-in 140ms ease-out;
@@ -93,7 +101,12 @@
 
   body {
     margin: 0;
-    background: var(--background);
+    background:
+      radial-gradient(820px 460px at 6% -6%, rgba(244, 201, 214, 0.2), transparent 70%),
+      radial-gradient(700px 420px at 96% 2%, rgba(143, 179, 255, 0.12), transparent 70%),
+      radial-gradient(600px 500px at 50% 110%, rgba(244, 201, 214, 0.07), transparent 70%),
+      var(--background);
+    background-attachment: fixed;
     color: var(--foreground);
     font-family: var(--font-sans);
     font-size: 15px;

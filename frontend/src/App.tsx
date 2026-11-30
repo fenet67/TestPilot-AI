@@ -55,7 +55,10 @@ export default function App() {
 
         <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-7 sm:px-6">
           <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold tracking-tight">Testing sessions</h1>
+            <h1 className="flex items-center gap-2.5 text-xl font-semibold tracking-tight">
+              <span aria-hidden="true" className="h-5 w-1 rounded-full bg-primary" />
+              Testing sessions
+            </h1>
             <p className="max-w-2xl text-[13px] text-muted-foreground">
               Each session is one target plus one objective, run inside the limits the server
               enforces. Counts below are derived from the API, not stored separately.

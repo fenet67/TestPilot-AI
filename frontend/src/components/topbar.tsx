@@ -28,7 +28,7 @@ export function Topbar({ health, isRefreshing, onRefresh, onCreate }: TopbarProp
           href={`${API_BASE_URL}/docs`}
           target="_blank"
           rel="noreferrer"
-          className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground sm:inline-flex"
+          className="hidden items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-muted-foreground transition-colors hover:bg-muted hover:text-info sm:inline-flex"
         >
           <Globe className="size-3.5" />
           API docs

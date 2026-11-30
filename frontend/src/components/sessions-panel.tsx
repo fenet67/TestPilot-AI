@@ -58,7 +58,7 @@ export function SessionsPanel({ state, onSelect, onRefresh, onCreate }: Sessions
 
         {isEmpty && (
           <div className="flex flex-col items-center gap-3 border-t border-border px-5 py-14 text-center">
-            <span className="flex size-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+            <span className="flex size-10 items-center justify-center rounded-full bg-primary/15 text-primary">
               <FlaskConical className="size-5" />
             </span>
             <div className="flex flex-col gap-1">
@@ -77,7 +77,7 @@ export function SessionsPanel({ state, onSelect, onRefresh, onCreate }: Sessions
 
         {state.status === 'ready' && state.sessions.length > 0 && (
           <Table>
-            <TableHeader>
+            <TableHeader className="bg-primary/[0.05]">
               <TableRow className="hover:bg-transparent">
                 <TableHead>Target</TableHead>
                 <TableHead>Objective</TableHead>
