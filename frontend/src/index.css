@@ -1,88 +1,114 @@
-/* Design tokens and base styles.
-   Dark-first: the palette below is the dark theme, and the light theme is the
-   override underneath. Day 5 turns these tokens into the Tailwind/shadcn theme. */
+@import "tailwindcss";
+
+/* Design tokens.
+   Dark-first by default: the dashboard is the dark theme, and the light theme is
+   the media-query override below. Colours are exposed to Tailwind through
+   @theme, so `bg-card`, `text-muted-foreground` and `border-border` are the only
+   surface names used in components. */
 
 :root {
-  --bg: #0b0d10;
-  --bg-elevated: #11151a;
-  --border: #1e242c;
-  --text: #e7eaee;
-  --text-muted: #8b93a1;
-  --accent: #6d8cff;
-  --accent-soft: rgba(109, 140, 255, 0.12);
-  --ok: #34d399;
-  --ok-soft: rgba(52, 211, 153, 0.12);
-  --danger: #f87171;
-  --danger-soft: rgba(248, 113, 113, 0.12);
-  --warn: #fbbf24;
-
-  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+  --background: #0a0b0e;
+  --foreground: #e8ebf0;
+  --card: #101318;
+  --card-foreground: #e8ebf0;
+  --muted: #161b22;
+  --muted-foreground: #8b93a1;
+  --border: #222833;
+  --input: #2a3140;
+  --primary: #6d8cff;
+  --primary-foreground: #07080b;
+  --ring: rgba(109, 140, 255, 0.55);
 
   color-scheme: dark;
 }
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f7f8fa;
-    --bg-elevated: #ffffff;
-    --border: #e3e6eb;
-    --text: #14171c;
-    --text-muted: #5b6472;
-    --accent: #3b5bdb;
-    --accent-soft: rgba(59, 91, 219, 0.08);
-    --ok: #0f9d63;
-    --ok-soft: rgba(15, 157, 99, 0.1);
-    --danger: #d13438;
-    --danger-soft: rgba(209, 52, 56, 0.08);
-    --warn: #b45309;
+    --background: #f6f7f9;
+    --foreground: #14171c;
+    --card: #ffffff;
+    --card-foreground: #14171c;
+    --muted: #eef0f4;
+    --muted-foreground: #5b6472;
+    --border: #e1e5eb;
+    --input: #d6dbe3;
+    --primary: #3b5bdb;
+    --primary-foreground: #ffffff;
+    --ring: rgba(59, 91, 219, 0.4);
 
     color-scheme: light;
   }
 }
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-ring: var(--ring);
+
+  --font-sans: ui-sans-serif, system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Code", Consolas, monospace;
+
+  --animate-fade-in: fade-in 140ms ease-out;
+  --animate-rise: rise 160ms ease-out;
 }
 
-html,
-body {
-  margin: 0;
-  padding: 0;
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
-body {
-  min-height: 100svh;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-size: 15px;
-  line-height: 1.55;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
-h1,
-h2,
-h3 {
-  margin: 0;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--text);
-}
+@layer base {
+  * {
+    border-color: var(--border);
+  }
 
-p {
-  margin: 0;
-}
+  html,
+  body,
+  #root {
+    min-height: 100svh;
+  }
 
-button {
-  font: inherit;
-  cursor: pointer;
-}
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
 
-code {
-  font-family: var(--font-mono);
-  font-size: 0.86em;
+  ::selection {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
 }

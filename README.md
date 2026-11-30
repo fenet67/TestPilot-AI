@@ -8,9 +8,9 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 4 of a 21-day build — foundation, the testing-session API, the Playwright browser
-engine and its validated actions. Nothing below is claimed to work until it is implemented, tested and
-recorded in the daily report.
+**Status:** Day 5 of a 21-day build — foundation, the testing-session API, the Playwright browser
+engine with its validated actions, and the dashboard that reads them. Nothing below is claimed to work
+until it is implemented, tested and recorded in the daily report.
 
 ---
 
@@ -18,7 +18,7 @@ recorded in the daily report.
 
 | Layer | Technology | Introduced |
 | --- | --- | --- |
-| Frontend | React 19, TypeScript, Vite, Tailwind + shadcn/ui (Day 5), Recharts (Day 17) | Day 1 |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS v4 + shadcn-style UI (Day 5), Recharts (Day 17) | Day 1 |
 | Backend | Python 3.13, FastAPI, Pydantic v2, pydantic-settings | Day 1 |
 | Browser automation | Playwright (Chromium) | Day 3 |
 | Database | PostgreSQL + SQLAlchemy + Alembic | Day 6 |
@@ -72,7 +72,20 @@ TestPilot-AI/
 │   ├── requirements-dev.txt     # test/lint deps
 │   ├── pyproject.toml           # pytest + ruff config
 │   └── .env.example
-├── frontend/                    # React + TypeScript (Vite)
+├── frontend/
+│   ├── src/
+│   │   ├── App.tsx              # dashboard: stats, session table, system card
+│   │   ├── components/
+│   │   │   ├── ui/              # shadcn-style primitives (button, card, dialog, table…)
+│   │   │   ├── sessions-panel.tsx       # table + loading/empty/error states
+│   │   │   ├── new-session-dialog.tsx   # create form, wired to POST /sessions
+│   │   │   ├── session-detail-dialog.tsx
+│   │   │   ├── sidebar.tsx  topbar.tsx  stat-card.tsx
+│   │   │   └── status-badge.tsx  system-card.tsx  health-pill.tsx
+│   │   ├── hooks/               # use-health (polling), use-sessions (list + refresh)
+│   │   ├── lib/                 # api.ts (typed client), format.ts, utils.ts
+│   │   └── index.css            # design tokens + Tailwind theme
+│   └── vite.config.ts           # React + Tailwind plugins, @/ alias
 ├── docs/
 │   └── architecture.md
 ├── logs/  artifacts/            # git-ignored runtime output
@@ -155,6 +168,31 @@ the text, because filling a password field is normal and evidence is stored and 
 
 ---
 
+## Dashboard (Day 5)
+
+The React dashboard replaces the Day 1 placeholder and shows only what the API actually reports:
+
+| Area | Source |
+| --- | --- |
+| Session table | `GET /api/v1/sessions`, newest first, with status, limits and relative creation time |
+| Stat cards | Derived in the browser from that same list — total, active, completed, needs attention |
+| New session dialog | `POST /api/v1/sessions`, with the server's `400`/`422` message shown verbatim |
+| Backend card | `GET /api/v1/health`, polled every 30 s, plus the API base URL in use |
+
+There are no charts yet: Recharts arrives on Day 17, when runs produce a series worth plotting. Until
+then a chart would have to invent its data, which is exactly what this project is trying not to do.
+
+Layering follows the backend's: `App.tsx` composes the layout, `hooks/` own fetching and polling,
+`lib/api.ts` is the only module that knows the HTTP contract, and `components/ui/` holds the
+shadcn-style primitives. Components receive data as props and never call `fetch` themselves.
+
+States are explicit rather than optimistic. The table renders a skeleton on first load, a retry panel
+when the API is unreachable, an empty state that opens the create form, and a warning strip when a
+refresh fails but the previous rows are still on screen. The create form validates shape and limits
+locally for fast feedback; the server still decides whether a target is allowed.
+
+---
+
 ## Getting started
 
 Requirements: Python 3.13+, Node 20+, Git.
@@ -181,6 +219,10 @@ cp .env.example .env.local      # PowerShell: Copy-Item .env.example .env.local
 npm install
 npm run dev                     # http://127.0.0.1:5173
 ```
+
+If port 5173 is already taken, run `npm run dev -- --port 5174` and add that origin to `CORS_ORIGINS`
+in `backend/.env`. The dashboard is dark by default and follows `prefers-color-scheme` for the light
+variant.
 
 ### Tests and lint
 

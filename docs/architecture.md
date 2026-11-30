@@ -96,6 +96,24 @@ action is a closed discriminated union, its target uses a four-kind grammar chec
 key name comes from a fixed vocabulary — so no model output reaches Playwright as free text. The engine
 still only reports evidence; it just has one more verb.
 
+Day 5 adds the frontend that consumes all of this, layered the same way:
+
+```
+frontend/src/
+  App.tsx           composition only: layout + which dialog is open
+  components/       presentational; receive data as props, never fetch
+  components/ui/    vendored shadcn-style primitives (button, card, dialog, table…)
+  hooks/            use-health (poll), use-sessions (load, refresh, local insert)
+  lib/api.ts        the only module that knows the HTTP contract
+  index.css         design tokens exposed to Tailwind through @theme
+```
+
+No component calls `fetch`, and no screen invents data: the stat cards are derived in the browser
+from the session list the API returned, so an empty backend renders an empty dashboard and an
+unreachable one renders a retry panel. The create form validates shape and limits locally, but the
+`400`/`422` body from the server is what the user sees, because the client is not the authority on
+which targets are allowed.
+
 ---
 
 ## 4. The agent loop
@@ -217,6 +235,11 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 | 4 | Per-action timeout, 250 ms–15 s, separate from the navigation timeout | A missing element should fail one action in seconds, not consume the session's budget |
 | 4 | `perform` returns the post-action observation; a fill records its length, not its text | Before/after is what proves an action had an effect; recording typed text would put passwords into evidence that is stored and sent to a model |
 | 4 | Duplicate target matches resolve to the first match | Strict mode turns two identical buttons into an error the agent cannot resolve on its own; the post-action observation is the check |
+| 5 | Tailwind v4 + shadcn-style components vendored into `components/ui/` | The primitives are source, not an opaque dependency: they are edited against this project's tokens, and there is no theme runtime to fight |
+| 5 | One typed client (`lib/api.ts`); no `fetch` in components | A schema change is one edit, and server error bodies are flattened into one readable message in one place |
+| 5 | Dashboard numbers derived from the session list | A separate stats endpoint would be a second source of truth that can disagree with the table beside it |
+| 5 | Client validates the form but the server stays authoritative | Fast feedback without duplicating the URL policy, the SSRF checks or the limits that only the server can enforce |
+| 5 | Explicit loading, empty, error and stale-refresh states | An operator has to be able to tell "no sessions" from "the API is down", and a failed refresh must not erase the rows already on screen |
 
 ---
 
@@ -236,5 +259,8 @@ One implementation consequence: document requests are fetched with redirects dis
 vetted, which means document bodies are buffered rather than streamed. That is fine for inspection and
 would need revisiting before any large downloadable is allowed.
 
-The frontend still renders the Day 1 placeholder screen with a live backend health probe; the real
-dashboard replaces it on Day 5.
+The dashboard reads sessions and health only. There is no chart yet because no run produces a series
+to plot (Recharts arrives Day 17), no routing, no auth and no frontend test suite — the API tests are
+the contract tests. Its create form can only send what `SessionCreate` accepts, and the server still
+decides whether the target is allowed. Nothing on the dashboard claims a session has run: status is
+whatever the service stored, which today is always `created`.

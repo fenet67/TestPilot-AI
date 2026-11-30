@@ -1,155 +1,116 @@
-import { useCallback, useEffect, useState } from 'react'
-import './App.css'
+import { Activity, CheckCircle2, FlaskConical, TriangleAlert } from 'lucide-react'
+import { useMemo, useState } from 'react'
 
-/** Mirrors backend/app/schemas/health.py — keep them in sync by hand for now. */
-type HealthResponse = {
-  status: 'ok' | 'degraded'
-  service: string
-  version: string
-  environment: string
-}
-
-type Connection =
-  | { state: 'checking' }
-  | { state: 'online'; health: HealthResponse }
-  | { state: 'offline'; message: string }
-
-const API_BASE_URL: string = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+import { NewSessionDialog } from '@/components/new-session-dialog'
+import { SessionDetailDialog } from '@/components/session-detail-dialog'
+import { SessionsPanel } from '@/components/sessions-panel'
+import { Sidebar } from '@/components/sidebar'
+import { StatCard } from '@/components/stat-card'
+import { SystemCard } from '@/components/system-card'
+import { Topbar } from '@/components/topbar'
+import { useHealth } from '@/hooks/use-health'
+import { useSessions } from '@/hooks/use-sessions'
+import type { Session } from '@/lib/api'
 
 export default function App() {
-  const [connection, setConnection] = useState<Connection>({ state: 'checking' })
-  const [attempt, setAttempt] = useState(0)
+  const health = useHealth()
+  const { state: sessions, isRefreshing, refresh: refreshSessions, addSession } = useSessions()
+  const [isCreateOpen, setCreateOpen] = useState(false)
+  const [selected, setSelected] = useState<Session | null>(null)
 
-  useEffect(() => {
-    const controller = new AbortController()
-    setConnection({ state: 'checking' })
-
-    async function probeBackend() {
-      try {
-        const response = await fetch(`${API_BASE_URL}/api/v1/health`, {
-          signal: controller.signal,
-          headers: { Accept: 'application/json' },
-        })
-        if (!response.ok) {
-          throw new Error(`Backend answered with HTTP ${response.status}`)
-        }
-        const health = (await response.json()) as HealthResponse
-        setConnection({ state: 'online', health })
-      } catch (error) {
-        if (controller.signal.aborted) return
-        setConnection({
-          state: 'offline',
-          message: error instanceof Error ? error.message : 'Unknown network error',
-        })
-      }
+  const counts = useMemo(() => {
+    const all = sessions.sessions
+    return {
+      total: all.length,
+      active: all.filter((item) => item.status === 'running' || item.status === 'queued').length,
+      completed: all.filter((item) => item.status === 'completed').length,
+      attention: all.filter((item) => item.status === 'failed' || item.status === 'cancelled').length,
     }
+  }, [sessions.sessions])
 
-    void probeBackend()
-    return () => controller.abort()
-  }, [attempt])
+  function handleRefresh() {
+    health.refresh()
+    void refreshSessions()
+  }
 
-  const retry = useCallback(() => setAttempt((value) => value + 1), [])
+  function handleCreated(session: Session) {
+    // Close the form before opening the detail view: leaving both mounted keeps
+    // the submitted form (and its disabled "Creating…" state) on screen.
+    setCreateOpen(false)
+    addSession(session)
+    setSelected(session)
+  }
 
   return (
-    <main className="page">
-      <header className="masthead">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true" />
-          <span className="brand-name">TestPilot AI</span>
-        </div>
-        <span className="badge">Day 1 · Foundation</span>
-      </header>
+    <div className="flex min-h-svh">
+      <Sidebar health={health.state} />
 
-      <section className="intro">
-        <h1>An AI agent that tests web applications for you.</h1>
-        <p className="lede">
-          This is the Day 1 scaffold: a FastAPI backend, a typed React frontend, and a live health
-          check between them. Browser automation arrives on Day 3, the agent on Day 12, and this
-          screen is replaced by the real dashboard on Day 5.
-        </p>
-      </section>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Topbar
+          health={health.state}
+          isRefreshing={isRefreshing}
+          onRefresh={handleRefresh}
+          onCreate={() => setCreateOpen(true)}
+        />
 
-      <section className="card" aria-live="polite">
-        <div className="card-head">
-          <h2>Backend connection</h2>
-          <StatusDot state={connection.state} />
-        </div>
-
-        {connection.state === 'checking' && <p className="muted">Contacting the API…</p>}
-
-        {connection.state === 'online' && (
-          <div className="status-body">
-            <p className="status-line ok">
-              Connected to {connection.health.service} v{connection.health.version}
+        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-4 py-7 sm:px-6">
+          <div className="flex flex-col gap-1">
+            <h1 className="text-xl font-semibold tracking-tight">Testing sessions</h1>
+            <p className="max-w-2xl text-[13px] text-muted-foreground">
+              Each session is one target plus one objective, run inside the limits the server
+              enforces. Counts below are derived from the API, not stored separately.
             </p>
-            <dl className="facts">
-              <div>
-                <dt>Endpoint</dt>
-                <dd>
-                  <code>{API_BASE_URL}/api/v1/health</code>
-                </dd>
-              </div>
-              <div>
-                <dt>Status</dt>
-                <dd>{connection.health.status}</dd>
-              </div>
-              <div>
-                <dt>Environment</dt>
-                <dd>{connection.health.environment}</dd>
-              </div>
-            </dl>
           </div>
-        )}
 
-        {connection.state === 'offline' && (
-          <div className="status-body">
-            <p className="status-line down">Backend unreachable — {connection.message}</p>
-            <p className="muted">
-              Start it with <code>uvicorn app.main:app --reload --port 8000</code> from{' '}
-              <code>backend/</code>, then try again.
-            </p>
-            <button type="button" className="button" onClick={retry}>
-              Retry connection
-            </button>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <StatCard
+              label="Sessions"
+              value={counts.total}
+              hint="total"
+              icon={FlaskConical}
+              tone="primary"
+            />
+            <StatCard
+              label="Active"
+              value={counts.active}
+              hint="queued or running"
+              icon={Activity}
+              tone="warning"
+            />
+            <StatCard
+              label="Completed"
+              value={counts.completed}
+              hint="finished cleanly"
+              icon={CheckCircle2}
+              tone="success"
+            />
+            <StatCard
+              label="Attention"
+              value={counts.attention}
+              hint="failed or cancelled"
+              icon={TriangleAlert}
+              tone="danger"
+            />
           </div>
-        )}
-      </section>
 
-      <section className="stack">
-        <h2>What exists today</h2>
-        <ul className="checklist">
-          <li>
-            <strong>FastAPI service</strong> — app factory, versioned router, validated settings,
-            CORS bound to the dev origin.
-          </li>
-          <li>
-            <strong>Health endpoint</strong> — <code>GET /api/v1/health</code>, schema-validated and
-            documented in Swagger.
-          </li>
-          <li>
-            <strong>React + TypeScript</strong> — Vite dev server, strict types, typed API call with
-            loading, error and success states.
-          </li>
-          <li>
-            <strong>Tests</strong> — in-process API tests, run with <code>pytest</code>.
-          </li>
-        </ul>
-        <p className="muted small">
-          Files: <code>backend/app/main.py</code>, <code>backend/app/api/routes/health.py</code>,{' '}
-          <code>frontend/src/App.tsx</code>, <code>docs/architecture.md</code>.
-        </p>
-      </section>
-    </main>
-  )
-}
+          <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
+            <SessionsPanel
+              state={sessions}
+              onSelect={setSelected}
+              onRefresh={() => void refreshSessions()}
+              onCreate={() => setCreateOpen(true)}
+            />
+            <SystemCard health={health.state} />
+          </div>
+        </main>
+      </div>
 
-function StatusDot({ state }: { state: Connection['state'] }) {
-  const label =
-    state === 'online' ? 'Connected' : state === 'offline' ? 'Disconnected' : 'Checking'
-  return (
-    <span className={`pill pill-${state}`}>
-      <span className="dot" aria-hidden="true" />
-      {label}
-    </span>
+      <NewSessionDialog
+        open={isCreateOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={handleCreated}
+      />
+      <SessionDetailDialog session={selected} onOpenChange={(open) => !open && setSelected(null)} />
+    </div>
   )
 }
