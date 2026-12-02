@@ -7,3 +7,9 @@ pydantic-settings>=2.7,<3.0
 # Day 3: browser automation. The Chromium binary itself is not a pip package:
 # run `python -m playwright install chromium` once per machine (see README).
 playwright>=1.49,<2.0
+
+# Day 6: persistence. SQLAlchemy models and migrations; psycopg 3 is the driver
+# named explicitly in DATABASE_URL (sqlalchemy+psycopg://).
+sqlalchemy>=2.0,<3.0
+psycopg[binary]>=3.2,<4.0
+alembic>=1.14,<2.0

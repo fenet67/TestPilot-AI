@@ -8,9 +8,9 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 5 of a 21-day build — foundation, the testing-session API, the Playwright browser
-engine with its validated actions, and the dashboard that reads them. Nothing below is claimed to work
-until it is implemented, tested and recorded in the daily report.
+**Status:** Day 6 of a 21-day build — foundation, the testing-session API, the Playwright browser
+engine with its validated actions, the dashboard that reads them, and PostgreSQL persistence. Nothing
+below is claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
 
@@ -53,13 +53,23 @@ TestPilot-AI/
 │   │   │   ├── keyboard.py      # allowed key names for the press action
 │   │   │   ├── targets.py       # target grammar for browser actions
 │   │   │   └── url_policy.py    # target-URL checks (SSRF, incl. per-request guard)
+│   │   ├── db/
+│   │   │   ├── base.py          # declarative base shared by every model
+│   │   │   └── session.py       # engine + session factory from DATABASE_URL
+│   │   ├── models/
+│   │   │   └── session.py       # testing_sessions table
 │   │   ├── schemas/
 │   │   │   ├── actions.py       # the three validated browser actions
 │   │   │   ├── health.py        # API contract for health
 │   │   │   ├── observation.py   # what the browser reported for one page
 │   │   │   └── session.py       # API contract for sessions
 │   │   └── services/
-│   │       └── sessions.py      # session logic + in-memory store (DB on Day 6)
+│   │       └── sessions.py      # session logic: validation, queries, persistence
+│   ├── alembic/
+│   │   ├── env.py               # reads DATABASE_URL from app settings
+│   │   └── versions/
+│   │       └── 0001_create_testing_sessions.py
+│   ├── alembic.ini
 │   ├── tests/
 │   │   ├── conftest.py
 │   │   ├── test_action_specs.py
@@ -67,6 +77,7 @@ TestPilot-AI/
 │   │   ├── test_browser_engine.py
 │   │   ├── test_health.py
 │   │   ├── test_navigation_policy.py
+│   │   ├── test_session_persistence.py
 │   │   └── test_sessions.py
 │   ├── requirements.txt         # runtime deps
 │   ├── requirements-dev.txt     # test/lint deps
@@ -104,10 +115,11 @@ tools), `db/` (models, migrations) and `workers/` (background jobs).
 | GET | `/api/v1/sessions` | List sessions, newest first |
 | GET | `/api/v1/sessions/{id}` | Read one session |
 
-Sessions are stored in memory until Day 6 adds PostgreSQL, so they are lost on restart. Error
-bodies use FastAPI's standard `{"detail": ...}` shape: `422` for a malformed body, `400` for a
-refused target or an action that could not be performed, `404` for a missing session, `502`/`504` for
-a target the browser could not load or an element that never became actionable.
+Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
+`alembic upgrade head` before starting the API). Error bodies use FastAPI's standard
+`{"detail": ...}` shape: `422` for a malformed body, `400` for a refused target or an action that
+could not be performed, `404` for a missing session, `502`/`504` for a target the browser could not
+load or an element that never became actionable.
 
 ---
 
@@ -193,9 +205,31 @@ locally for fast feedback; the server still decides whether a target is allowed.
 
 ---
 
+## Persistence (Day 6)
+
+Sessions are rows in PostgreSQL. Routes and schemas did not change: `SessionService` swapped its
+in-memory dict for a SQLAlchemy session factory, which is the seam Day 2 left open.
+
+| Piece | File | Responsibility |
+| --- | --- | --- |
+| Engine + factory | `app/db/session.py` | One engine per process, built from `DATABASE_URL`; `pool_pre_ping` survives a restarted server |
+| Table | `app/models/session.py` | `testing_sessions`: uuid id, url, objective, status, two limit columns, timestamps |
+| Service | `app/services/sessions.py` | Inserts, reads one, lists newest first, maps rows to `SessionResponse` |
+| Schema | `alembic/versions/0001_…` | The only thing that creates the table; `alembic upgrade head` |
+
+Every write runs in its own transaction (`sessionmaker.begin()`), so a failed insert rolls back
+instead of leaving a partial row. Timestamps are normalized to UTC on read: PostgreSQL returns aware
+datetimes while SQLite returns naive ones, and the JSON contract should not depend on the driver.
+
+The test suite exercises this same service against an in-memory SQLite schema created per test, so
+`pytest` needs no database server. The migration itself was verified against PostgreSQL 18: the
+`upgrade`/`downgrade` cycle runs cleanly and `alembic check` reports no drift from the models.
+
+---
+
 ## Getting started
 
-Requirements: Python 3.13+, Node 20+, Git.
+Requirements: Python 3.13+, Node 20+, Git, PostgreSQL 16+.
 
 ### Backend
 
@@ -205,6 +239,18 @@ python -m venv .venv
 cp .env.example .env            # PowerShell: Copy-Item .env.example .env
 .venv/Scripts/python -m pip install -r requirements-dev.txt   # macOS/Linux: .venv/bin/python
 .venv/Scripts/python -m playwright install chromium            # one-time, ~200 MB download
+
+# one-time database setup (psql prompts for your postgres password)
+psql -U postgres -c "CREATE ROLE testpilot LOGIN PASSWORD 'testpilot';"
+psql -U postgres -c "CREATE DATABASE testpilot OWNER testpilot;"
+```
+
+Add the connection string to `backend/.env` (change the password for anything but a local dev
+machine), then create the schema and start the API:
+
+```bash
+# DATABASE_URL=postgresql+psycopg://testpilot:testpilot@127.0.0.1:5432/testpilot
+.venv/Scripts/python -m alembic upgrade head
 .venv/Scripts/python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -237,6 +283,8 @@ cd backend
 ## Configuration and secrets
 
 - Settings live in `backend/.env` (git-ignored); the shape is documented in `backend/.env.example`.
+- `DATABASE_URL` is read by both the API and Alembic, so migrations and the running service can
+  never point at different databases.
 - The browser only receives `VITE_*` variables. **Never put a secret in a `VITE_*` variable** — those
   are compiled into the public bundle.
 - LLM and database credentials are read server-side only, and are never returned by an API response

@@ -71,7 +71,8 @@ app/
   services/       business logic (sessions, planning, evaluation)      [later]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (observation + actions)           [Day 3–4]
-  db/             SQLAlchemy models, engine, repositories              [later]
+  db/             engine, declarative base, session factory            [Day 6]
+  models/         ORM tables (testing_sessions)                        [Day 6]
 ```
 
 Rules:
@@ -113,6 +114,14 @@ from the session list the API returned, so an empty backend renders an empty das
 unreachable one renders a retry panel. The create form validates shape and limits locally, but the
 `400`/`422` body from the server is what the user sees, because the client is not the authority on
 which targets are allowed.
+
+Day 6 persists sessions in PostgreSQL. `app/db/session.py` builds one engine from `DATABASE_URL` and a
+`sessionmaker`; `app/models/session.py` maps the `testing_sessions` table; and `SessionService` now
+receives the session factory instead of holding a dict. That constructor argument is the seam the test
+suite uses: the same service class runs against PostgreSQL in development and against an in-memory
+SQLite schema per test, so `pytest` needs no database server and no test-only branching in the service.
+Alembic owns the schema — nothing calls `create_all()` at startup, so a missing migration fails loudly
+instead of a model quietly inventing a table.
 
 ---
 
@@ -183,9 +192,21 @@ TestingSession 1─* TestPlan 1─* TestCase 1─1 TestExecution 1─* Evidence
 - `Evidence`: screenshots, console errors, network failures, step trace (stored in S3, referenced here).
 - `BugReport`: title, severity, reproduction steps, expected vs actual, evidence links.
 
-Day 2 implements the top-level `TestingSession` only (`id`, `url`, `objective`, `status`, `limits`,
+Day 2 defined the top-level `TestingSession` only (`id`, `url`, `objective`, `status`, `limits`,
 timestamps) with an in-memory store and no relations. Day 3–4 build the browser observations that
-later fill the rest of the model; Day 6 persists it.
+later fill the rest of the model.
+
+Day 6 persists that aggregate as `testing_sessions`. Design choices worth naming:
+
+- **Limits are two integer columns**, not JSON: they are enforced and bounded, so they are data the
+database can query and constrain, not an opaque blob.
+- **Status is a validated string** (`varchar(20)`, checked by the Python enum on write), not a
+  PostgreSQL enum type. Adding a status later is then a code change, not an `ALTER TYPE` migration.
+- **`created_at` is indexed**, because "newest first" is the only list order the API offers.
+- **Timestamps are `timestamptz` and normalized to UTC on read**, so a SQLite test row and a
+  PostgreSQL row produce the same JSON.
+- **No relations yet.** Test plans, cases, executions and evidence arrive with the agent; adding
+  foreign keys now would only encode guesses.
 
 ---
 
@@ -240,13 +261,20 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 | 5 | Dashboard numbers derived from the session list | A separate stats endpoint would be a second source of truth that can disagree with the table beside it |
 | 5 | Client validates the form but the server stays authoritative | Fast feedback without duplicating the URL policy, the SSRF checks or the limits that only the server can enforce |
 | 5 | Explicit loading, empty, error and stale-refresh states | An operator has to be able to tell "no sessions" from "the API is down", and a failed refresh must not erase the rows already on screen |
+| 6 | `SessionService` takes a session factory, not the engine | The same class runs on PostgreSQL in development and on SQLite in tests; no test branches inside the service |
+| 6 | One `DATABASE_URL`, read by the app *and* Alembic | Two copies of a connection string is how migrations end up on a different database than the API |
+| 6 | Alembic owns the schema; no `create_all()` at startup | A missing migration must fail loudly, and production schema changes should be reviewable files |
+| 6 | Limits flattened to columns; status stored as a string | Queryable, bounded values, and a new status costs no enum migration |
+| 6 | UTC normalization at the response boundary | SQLite drops timezone info; the API contract must not depend on which driver is behind it |
+| 6 | Service no longer exposes `reset()` | Test cleanup belongs to the test fixture that created the schema, not to production code |
 
 ---
 
 ## 9. Deliberately not built yet
 
-Database, Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their scheduled
-days. Sessions live in process memory, so they vanish on restart and are not shared between workers.
+Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their scheduled days.
+Sessions are persisted in PostgreSQL, but nothing moves them between statuses yet, no other resource
+references them, and only the API process writes them.
 
 The browser engine and its actions are not yet reachable from the API — no route calls them, so they
 are exercised by tests only until the agent loop arrives. Navigating to a URL the *operator* supplies

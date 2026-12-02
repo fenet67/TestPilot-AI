@@ -15,6 +15,7 @@ from app.api.errors import register_exception_handlers
 from app.api.router import api_router
 from app.browser.engine import get_browser_engine
 from app.core.config import settings
+from app.db.session import engine
 
 
 @asynccontextmanager
@@ -24,10 +25,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     Nothing is started here on purpose: Chromium takes about a second to launch and
     a session-creation request never needs it, so the engine starts on first use.
     What must happen here is the shutdown side — a browser left running would keep
-    the process and its child processes alive. Day 6 adds the database pool.
+    the process and its child processes alive, and open database connections would
+    keep the pool's sockets alive with it.
     """
     yield
     await get_browser_engine().stop()
+    engine.dispose()
 
 
 def create_app() -> FastAPI:

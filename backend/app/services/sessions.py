@@ -1,30 +1,32 @@
 """Session service — the only place that creates or reads sessions.
 
-Storage is an in-memory dict for now. That is a deliberate stand-in, not a design:
-Day 6 replaces the body of this class with PostgreSQL via SQLAlchemy. Because the
-routes and schemas depend on this service and not on a dict, that swap will not
-touch ``api/`` or ``schemas/``.
+Storage is PostgreSQL through a SQLAlchemy session factory. The service receives
+the factory rather than importing the global engine so tests can bind it to their
+own database, and so a future worker can use a different one if it ever needs to.
 
-Concurrency: FastAPI runs sync endpoints in a thread pool, so two requests really
-can hit this object at once. A ``Lock`` around the dict is the minimum correct
-thing; a database transaction will play the same role later.
+Nothing above this layer knows how a session is stored: routes and schemas only
+see ``SessionResponse``. That is why Day 6 could replace the in-memory dict
+without touching ``api/`` or ``schemas/``.
 """
 
 from datetime import UTC, datetime
-from threading import Lock
 from uuid import UUID, uuid4
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.exceptions import SessionNotFoundError
 from app.core.url_policy import assert_target_is_allowed
-from app.schemas.session import SessionCreate, SessionResponse, SessionStatus
+from app.db.session import SessionFactory
+from app.models.session import TestingSession
+from app.schemas.session import SessionCreate, SessionLimits, SessionResponse, SessionStatus
 
 
 class SessionService:
     """Creates, stores and retrieves testing sessions."""
 
-    def __init__(self) -> None:
-        self._sessions: dict[UUID, SessionResponse] = {}
-        self._lock = Lock()
+    def __init__(self, session_factory: sessionmaker[Session]) -> None:
+        self._session_factory = session_factory
 
     def create_session(self, payload: SessionCreate) -> SessionResponse:
         """Validate the target and persist a new session in the ``created`` state.
@@ -36,45 +38,80 @@ class SessionService:
         assert_target_is_allowed(payload.url)
 
         now = datetime.now(UTC)
-        session = SessionResponse(
+        record = TestingSession(
             id=uuid4(),
             url=str(payload.url),
             objective=payload.objective,
             status=SessionStatus.CREATED,
-            limits=payload.limits,
+            max_steps=payload.limits.max_steps,
+            max_duration_seconds=payload.limits.max_duration_seconds,
             created_at=now,
             updated_at=now,
         )
-        with self._lock:
-            self._sessions[session.id] = session
-        return session
+
+        # ``begin()`` commits on success and rolls back on any exception, so a
+        # failed insert never leaves a half-written row behind.
+        with self._session_factory.begin() as db:
+            db.add(record)
+
+        return _to_response(record)
 
     def get_session(self, session_id: UUID) -> SessionResponse:
-        with self._lock:
-            session = self._sessions.get(session_id)
-        if session is None:
-            raise SessionNotFoundError(session_id)
-        return session
+        with self._session_factory() as db:
+            record = db.get(TestingSession, session_id)
+            if record is None:
+                raise SessionNotFoundError(session_id)
+            return _to_response(record)
 
     def list_sessions(self) -> list[SessionResponse]:
         """All sessions, newest first."""
-        with self._lock:
-            sessions = list(self._sessions.values())
-        return sorted(sessions, key=lambda item: item.created_at, reverse=True)
-
-    def reset(self) -> None:
-        """Drop all sessions. Test helper; removed once Day 6 adds the database."""
-        with self._lock:
-            self._sessions.clear()
+        with self._session_factory() as db:
+            records = db.scalars(
+                select(TestingSession).order_by(TestingSession.created_at.desc())
+            ).all()
+            return [_to_response(record) for record in records]
 
 
-_service = SessionService()
+def _to_response(record: TestingSession) -> SessionResponse:
+    """Map one row to the API contract.
+
+    Keeping the mapping here — not on the model — means the ORM never imports
+    schemas, and the database shape can change without leaking into responses.
+    """
+    return SessionResponse(
+        id=record.id,
+        url=record.url,
+        objective=record.objective,
+        status=record.status,
+        limits=SessionLimits(
+            max_steps=record.max_steps,
+            max_duration_seconds=record.max_duration_seconds,
+        ),
+        created_at=_as_utc(record.created_at),
+        updated_at=_as_utc(record.updated_at),
+    )
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Return a timezone-aware UTC datetime.
+
+    PostgreSQL returns aware values for a ``timestamptz`` column, but SQLite (the
+    test database) returns naive ones. Normalizing here — at the boundary — keeps
+    the API contract identical on both, instead of letting a naive value become a
+    timestamp without an offset in JSON.
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+_service = SessionService(session_factory=SessionFactory)
 
 
 def get_session_service() -> SessionService:
     """FastAPI dependency.
 
-    Indirection through a function lets tests override the dependency, and lets
-    Day 6 return a repository-backed service instead of a new one.
+    Indirection through a function lets tests override the dependency, and lets a
+    future worker build a service bound to its own session factory.
     """
     return _service
