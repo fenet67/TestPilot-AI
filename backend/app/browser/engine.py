@@ -18,10 +18,12 @@ never receives free text for a selector or a key — both are validated in ``cor
 before a browser is even launched.
 """
 
+from __future__ import annotations
+
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from time import perf_counter
 from urllib.parse import urljoin, urlsplit
@@ -168,6 +170,41 @@ class BrowserEngine:
             value_length=len(action.value) if isinstance(action, FillAction) else None,
             duration_ms=action_ms,
             observation=observation,
+        )
+
+    async def open_episode(self, url: HttpUrl) -> BrowserEpisode:
+        """Open ``url`` once and hand back a page that stays open across steps.
+
+        This is the stateful counterpart to :meth:`observe` and :meth:`perform`. A
+        run needs it: a fill followed by a click only means anything if the click
+        lands on the page the fill left behind. The caller owns the episode and must
+        ``await episode.close()`` — a leaked episode is a leaked Chromium context.
+
+        Raises the same target and navigation errors as :meth:`observe`, and closes
+        the context itself if the first navigation fails.
+        """
+        target = str(url)
+        self._target_guard(target)
+
+        browser = await self._ensure_browser()
+        blocked: list[str] = []
+        stack = AsyncExitStack()
+        try:
+            page, evidence = await stack.enter_async_context(self._open_page(browser, blocked))
+            response = await self._navigate(page, target, blocked)
+        except BaseException:
+            with contextlib.suppress(Exception):
+                await stack.aclose()
+            raise
+
+        return BrowserEpisode(
+            self,
+            stack=stack,
+            page=page,
+            evidence=evidence,
+            blocked=blocked,
+            requested_url=target,
+            initial_status=response.status if response is not None else None,
         )
 
     async def stop(self) -> None:
@@ -467,6 +504,92 @@ class BrowserEngine:
 
         page.on("requestfailed", on_request_failed)
         page.on("response", on_response)
+
+
+class BrowserEpisode:
+    """A live page that survives across steps.
+
+    One context, one page, many steps: this is what makes a run a run rather than a
+    series of unrelated visits. It keeps the same request guard as a one-shot
+    navigation, so a redirect or subresource a step triggers is still vetted.
+
+    Stateful and single-owner by design. It is not safe to drive one episode from two
+    tasks at once, which is why the run service serialises steps per session.
+    """
+
+    def __init__(
+        self,
+        engine: BrowserEngine,
+        *,
+        stack: AsyncExitStack,
+        page: Page,
+        evidence: _Evidence,
+        blocked: list[str],
+        requested_url: str,
+        initial_status: int | None,
+    ) -> None:
+        self._engine = engine
+        self._stack = stack
+        self._page = page
+        self._evidence = evidence
+        self._blocked = blocked
+        self._requested_url = requested_url
+        self._initial_status = initial_status
+        self._started = perf_counter()
+        self._open = True
+
+    @property
+    def is_open(self) -> bool:
+        return self._open
+
+    @property
+    def current_url(self) -> str:
+        return self._page.url
+
+    async def observe(self) -> PageObservation:
+        """Describe the page as it is right now, without changing it."""
+        self._ensure_open()
+        return await self._engine._snapshot(
+            self._page,
+            self._evidence,
+            requested_url=self._requested_url,
+            started=self._started,
+            status=self._current_status(),
+        )
+
+    async def perform(self, action: BrowserAction) -> ActionResult:
+        """Perform one validated action on this page, then describe the result."""
+        self._ensure_open()
+        self._blocked.clear()
+
+        action_started = perf_counter()
+        await self._engine._apply(self._page, action, self._blocked)
+        action_ms = round((perf_counter() - action_started) * 1000)
+
+        observation = await self.observe()
+        return ActionResult(
+            action=action.type,
+            target=action.target,
+            value_length=len(action.value) if isinstance(action, FillAction) else None,
+            duration_ms=action_ms,
+            observation=observation,
+        )
+
+    async def close(self) -> None:
+        """Close the page and its context. Idempotent."""
+        if not self._open:
+            return
+        self._open = False
+        with contextlib.suppress(Exception):
+            await self._stack.aclose()
+
+    def _current_status(self) -> int | None:
+        statuses = self._evidence.main_status
+        return statuses[-1] if statuses else self._initial_status
+
+    def _ensure_open(self) -> None:
+        if not self._open:
+            raise NavigationFailedError("This browser episode has already been closed.")
 
 
 def _origin(url: str) -> str:

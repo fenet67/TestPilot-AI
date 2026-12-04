@@ -23,6 +23,7 @@ from pydantic import HttpUrl
 from app.browser.engine import BrowserEngine
 from app.core.exceptions import InvalidTargetError
 from app.core.url_policy import assert_navigation_allowed
+from app.schemas.actions import ClickAction, FillAction
 
 # Link-local address: the cloud metadata endpoint every SSRF attempt tries first.
 METADATA_URL = "http://169.254.169.254/latest/meta-data/"
@@ -46,6 +47,10 @@ PAGE = f"""<!doctype html>
     <a href="/checkout">Checkout</a>
     <button>Add to cart</button>
     <input name="q" placeholder="Search products">
+    <input id="name" placeholder="Your name">
+    <button id="go" onclick="document.title = document.getElementById('name').value">
+      Greet
+    </button>
     <img src="/missing.png" alt="">
     <img src="http://127.0.0.1:{DEAD_PORT}/gone.png" alt="">
     <script>console.error("widget: cart total failed to render");</script>
@@ -168,6 +173,36 @@ async def test_observe_captures_failed_requests(
     assert refused, "the refused connection was not reported"
     assert refused[0].failure
     assert "ERR_" in refused[0].failure
+
+
+@pytest.mark.anyio
+async def test_episode_keeps_page_state_between_steps(
+    site: tuple[str, str], engine: BrowserEngine
+) -> None:
+    """The point of an episode: a later step sees what an earlier step did.
+
+    A fill followed by a click only proves this if the click's handler reads the
+    value the fill left behind — otherwise both steps could be independent visits
+    to the target URL and still pass.
+    """
+    page_url, _ = site
+
+    episode = await engine.open_episode(HttpUrl(page_url))
+    try:
+        first = await episode.observe()
+        assert first.dom.title == "Fixture Shop"
+
+        await episode.perform(FillAction(target="css=#name", value="Ada"))
+        result = await episode.perform(ClickAction(target="css=#go"))
+
+        assert result.observation.dom.title == "Ada"
+        assert result.observation.final_url == page_url
+        assert episode.is_open is True
+    finally:
+        await episode.close()
+
+    assert episode.is_open is False
+    await episode.close()  # idempotent: the lifespan hook may close it too
 
 
 @pytest.mark.anyio

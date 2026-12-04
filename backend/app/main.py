@@ -16,6 +16,7 @@ from app.api.router import api_router
 from app.browser.engine import get_browser_engine
 from app.core.config import settings
 from app.db.session import engine
+from app.services.runs import get_run_service
 
 
 @asynccontextmanager
@@ -29,6 +30,9 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     keep the pool's sockets alive with it.
     """
     yield
+    # Order matters: episodes hold contexts owned by the engine, so they are closed
+    # first, then the browser that runs them, then the database pool.
+    await get_run_service().close_all()
     await get_browser_engine().stop()
     engine.dispose()
 

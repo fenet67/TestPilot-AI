@@ -17,7 +17,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
 from app.main import app
-from app.models import TestingSession  # noqa: F401  (registers the table on Base.metadata)
+from app.models import SessionStep, TestingSession  # noqa: F401  (registers tables)
 from app.services.sessions import SessionService, get_session_service
 
 

@@ -5,5 +5,6 @@ Alembic autogenerate and the test fixtures rely on.
 """
 
 from app.models.session import TestingSession
+from app.models.step import SessionStep
 
-__all__ = ["TestingSession"]
+__all__ = ["SessionStep", "TestingSession"]

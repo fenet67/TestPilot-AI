@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.core.exceptions import SessionNotFoundError
+from app.core.exceptions import SessionNotFoundError, SessionStateError
 from app.core.url_policy import assert_target_is_allowed
 from app.db.session import SessionFactory
 from app.models.session import TestingSession
@@ -56,6 +56,27 @@ class SessionService:
 
         return _to_response(record)
 
+    def set_status(self, session_id: UUID, status: SessionStatus) -> SessionResponse:
+        """Move a session to ``status`` and return it.
+
+        This is the only writer of ``status`` and ``updated_at``. A terminal session
+        is final: re-opening a finished run would make its history a lie, so the
+        transition is refused rather than silently applied.
+        """
+        with self._session_factory.begin() as db:
+            record = db.get(TestingSession, session_id)
+            if record is None:
+                raise SessionNotFoundError(session_id)
+            if record.status in _TERMINAL_STATUSES and status != record.status:
+                raise SessionStateError(
+                    f"Session '{session_id}' is already '{record.status}' and cannot "
+                    f"become '{status}'."
+                )
+            record.status = status
+            record.updated_at = datetime.now(UTC)
+            db.flush()
+            return _to_response(record)
+
     def get_session(self, session_id: UUID) -> SessionResponse:
         with self._session_factory() as db:
             record = db.get(TestingSession, session_id)
@@ -70,6 +91,12 @@ class SessionService:
                 select(TestingSession).order_by(TestingSession.created_at.desc())
             ).all()
             return [_to_response(record) for record in records]
+
+
+# States from which a session can never move again.
+_TERMINAL_STATUSES = frozenset(
+    {SessionStatus.COMPLETED, SessionStatus.FAILED, SessionStatus.CANCELLED}
+)
 
 
 def _to_response(record: TestingSession) -> SessionResponse:

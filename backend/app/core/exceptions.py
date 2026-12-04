@@ -64,3 +64,48 @@ class ActionFailedError(AppError):
     """
 
     status_code = 400
+
+
+class SessionStateError(AppError):
+    """The session is not in a state that allows the requested operation.
+
+    409 rather than 400: the request is well-formed, but it conflicts with the
+    session's current lifecycle state.
+    """
+
+    status_code = 409
+
+
+class SessionNotRunningError(SessionStateError):
+    """A step was requested for a session with no live page."""
+
+    def __init__(self, session_id: UUID) -> None:
+        super().__init__(
+            f"Session '{session_id}' is not running; start it before sending steps."
+        )
+
+
+class SessionAlreadyRunningError(SessionStateError):
+    """A run was started for a session that is already running or finished."""
+
+    def __init__(self, session_id: UUID, status: str) -> None:
+        super().__init__(f"Session '{session_id}' is already '{status}' and cannot be started.")
+
+
+class StepBudgetExhaustedError(SessionStateError):
+    """The session has used every step its ``max_steps`` limit allows."""
+
+    def __init__(self, session_id: UUID, max_steps: int) -> None:
+        super().__init__(
+            f"Session '{session_id}' reached its limit of {max_steps} steps; finish the run."
+        )
+
+
+class RunDeadlineExceededError(SessionStateError):
+    """The session's wall-clock budget is spent."""
+
+    def __init__(self, session_id: UUID, max_duration_seconds: int) -> None:
+        super().__init__(
+            f"Session '{session_id}' exceeded its {max_duration_seconds}-second budget; "
+            "finish the run."
+        )

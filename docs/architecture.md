@@ -68,11 +68,11 @@ app/
   api/routes/     HTTP surface only: parse request → call a service → return schema
   schemas/        Pydantic models: the API contract, validated on the way out
   core/           configuration, logging, security utilities
-  services/       business logic (sessions, planning, evaluation)      [later]
+  services/       business logic (sessions, runs; planning, evaluation) [Day 2, 7]
   agent/          the execution loop and its state machine             [later]
-  browser/        Playwright engine (observation + actions)           [Day 3–4]
+  browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
-  models/         ORM tables (testing_sessions)                        [Day 6]
+  models/         ORM tables (testing_sessions, session_steps)         [Day 6–7]
 ```
 
 Rules:
@@ -123,6 +123,15 @@ SQLite schema per test, so `pytest` needs no database server and no test-only br
 Alembic owns the schema — nothing calls `create_all()` at startup, so a missing migration fails loudly
 instead of a model quietly inventing a table.
 
+Day 7 makes a session *runnable* and is the day the layers start paying for themselves. The browser
+gains `open_episode()`: one context and one page kept open across steps, with the same request guard
+the one-shot navigation used. `app/services/runs.py` owns the stateful part — the episode registry, a
+lock per session, status transitions and the step/duration budgets — while `SessionService` stays the
+only writer of session rows and `session_steps` is written only by the run service. Routes stay thin:
+`start`, `steps`, `finish` each call one service method. No route and no service decides *what* to do
+next; that is Day 8's model, and it will call these same methods through tools, which is why nothing
+inside the loop had to be built around a prompt.
+
 ---
 
 ## 4. The agent loop
@@ -135,12 +144,12 @@ Per-step state, held by the Session Manager (not by the model):
 
 | Field | Why it exists |
 | --- | --- |
-| `step` | Enforces `max_steps`; makes the loop provably finite |
-| `deadline` | Wall-clock budget, independent of step count |
-| `history` | Tool calls + results, replayed into context and stored for audit |
+| `step` | Enforces `max_steps`; makes the loop provably finite — **implemented Day 7** (counted from `session_steps`) |
+| `deadline` | Wall-clock budget, independent of step count — **implemented Day 7** (from the run's first step) |
+| `history` | Tool calls + results, replayed into context and stored for audit — **stored Day 7**, replayed Day 9 |
 | `plan` | Lets the model re-plan without losing the objective |
 | `visited_urls` | Prevents loops on the same page |
-| `action_counts` | Detects repeated identical actions (thrashing) |
+| `action_counts` | Detects repeated identical actions (thrashing) — deferred until a model can actually thrash |
 
 Guardrails, all deterministic:
 
@@ -205,8 +214,20 @@ database can query and constrain, not an opaque blob.
 - **`created_at` is indexed**, because "newest first" is the only list order the API offers.
 - **Timestamps are `timestamptz` and normalized to UTC on read**, so a SQLite test row and a
   PostgreSQL row produce the same JSON.
-- **No relations yet.** Test plans, cases, executions and evidence arrive with the agent; adding
-  foreign keys now would only encode guesses.
+- **No relations yet** for plans, cases, executions and evidence: adding foreign keys before the agent
+exists would only encode guesses.
+
+Day 6.5 (Day 7) adds the first real relation: `session_steps` belongs to a session.
+
+- **One row per executed step**, with `step_index` unique per session. Ordering becomes a database
+  fact rather than a convention, and a second concurrent writer fails instead of interleaving.
+- **`observation` is JSON**, not normalised columns: it is evidence, written once and read whole,
+  and its shape still has to evolve with the agent. The engine already caps every list inside it.
+- **A failed step is a row too**, with `error` set and `observation` nullable. A gap in the history
+  would hide exactly the moments worth explaining.
+- **`value_length`, never the value.** A filled password is a normal thing to do; storing the text
+  would put it in the database and later in a prompt.
+- **`ON DELETE CASCADE`** so a deleted session cannot leave orphaned evidence behind.
 
 ---
 
@@ -226,7 +247,11 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
   validated against closed grammars before Playwright sees them. No shell, no `eval`, no arbitrary
   Python or JavaScript from model output.
 - **Secrets:** server-side only, read from the environment, never echoed in responses or logs.
-- **Budget:** every session is capped, so a hostile page cannot run up an unbounded LLM bill.
+- **Budget:** every session is capped by `max_steps` and `max_duration_seconds`, enforced in the run
+  service before the page is touched, so a hostile page cannot run up an unbounded LLM bill or hold a
+  browser open indefinitely.
+- **Lifecycle:** a terminal session cannot be restarted or stepped, and only one episode may exist per
+  session, so a finished run's history cannot change after the fact.
 
 ---
 
@@ -267,6 +292,13 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 | 6 | Limits flattened to columns; status stored as a string | Queryable, bounded values, and a new status costs no enum migration |
 | 6 | UTC normalization at the response boundary | SQLite drops timezone info; the API contract must not depend on which driver is behind it |
 | 6 | Service no longer exposes `reset()` | Test cleanup belongs to the test fixture that created the schema, not to production code |
+| 7 | `open_episode()` keeps one page open across steps instead of replaying history | Replaying clicks would repeat their side effects (a submitted form submits twice); a live page is the only truthful way to continue a run |
+| 7 | Episode registry is process-local, one worker | Honest for a single uvicorn process; making runs resumable needs the job queue, which is Day 20 |
+| 7 | Budgets read from the database, not a counter in memory | A run spans several requests; an in-memory counter would reset on restart and could be bypassed |
+| 7 | Failed actions are persisted with `error` and a nullable observation | The failure is the evidence; a missing row would make the history claim the step never happened |
+| 7 | ``409`` for a session that is not running or out of budget | The request is well-formed; it conflicts with the session's state, which is a different failure from a bad body |
+| 7 | One lock per session around start/step/finish | Two requests interleaving steps would corrupt the ordered history and drive one page from two tasks |
+| 7 | `SessionService` remains the only writer of session rows | Status changes stay in one place, so a new endpoint cannot invent a transition the guardrails do not know about |
 
 ---
 
@@ -276,12 +308,13 @@ Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their s
 Sessions are persisted in PostgreSQL, but nothing moves them between statuses yet, no other resource
 references them, and only the API process writes them.
 
-The browser engine and its actions are not yet reachable from the API — no route calls them, so they
-are exercised by tests only until the agent loop arrives. Navigating to a URL the *operator* supplies
-has a known residual gap: DNS can change between our resolution and Chromium's (rebinding), and a
-browser-level private-network block is still the missing piece. Each action restarts from the target
-URL, because there is no session state to continue from yet (Day 5–6). Screenshots and the
-accessibility tree are not captured yet; the observation is text and element labels only.
+The browser engine and its actions are reachable through `start`/`steps`/`finish`, but nothing decides
+which action to take: that is the model, from Day 8. A run is therefore scripted by its client for now.
+Navigating to a URL the *operator* supplies has a known residual gap: DNS can change between our
+resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
+piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is
+finished explicitly — there is no reaper yet. Screenshots and the accessibility tree are not captured;
+the observation is text and element labels only.
 
 One implementation consequence: document requests are fetched with redirects disabled so every hop can be
 vetted, which means document bodies are buffered rather than streamed. That is fine for inspection and

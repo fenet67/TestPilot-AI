@@ -8,9 +8,10 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 6 of a 21-day build — foundation, the testing-session API, the Playwright browser
-engine with its validated actions, the dashboard that reads them, and PostgreSQL persistence. Nothing
-below is claimed to work until it is implemented, tested and recorded in the daily report.
+**Status:** Day 7 of a 21-day build — foundation, the testing-session API, the Playwright browser
+engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, and
+runnable sessions that keep a live page across validated steps under hard budgets. Nothing below is
+claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
 
@@ -42,6 +43,7 @@ TestPilot-AI/
 │   │   │   ├── errors.py        # domain error → HTTP response mapping
 │   │   │   └── routes/
 │   │   │       ├── health.py    # GET /api/v1/health
+│   │   │       ├── runs.py      # start / step / finish a session
 │   │   │       └── sessions.py  # POST/GET /api/v1/sessions
 │   │   ├── browser/
 │   │   │   ├── dom.py           # in-page script: compact DOM summary
@@ -57,18 +59,22 @@ TestPilot-AI/
 │   │   │   ├── base.py          # declarative base shared by every model
 │   │   │   └── session.py       # engine + session factory from DATABASE_URL
 │   │   ├── models/
-│   │   │   └── session.py       # testing_sessions table
+│   │   │   ├── session.py       # testing_sessions table
+│   │   │   └── step.py          # session_steps table
 │   │   ├── schemas/
 │   │   │   ├── actions.py       # the three validated browser actions
 │   │   │   ├── health.py        # API contract for health
 │   │   │   ├── observation.py   # what the browser reported for one page
-│   │   │   └── session.py       # API contract for sessions
+│   │   │   ├── session.py       # API contract for sessions
+│   │   │   └── steps.py         # API contract for steps and run results
 │   │   └── services/
+│   │       ├── runs.py          # live page per session: start, step, budgets, finish
 │   │       └── sessions.py      # session logic: validation, queries, persistence
 │   ├── alembic/
 │   │   ├── env.py               # reads DATABASE_URL from app settings
 │   │   └── versions/
-│   │       └── 0001_create_testing_sessions.py
+│   │       ├── 0001_create_testing_sessions.py
+│   │       └── 0002_create_session_steps.py
 │   ├── alembic.ini
 │   ├── tests/
 │   │   ├── conftest.py
@@ -78,6 +84,7 @@ TestPilot-AI/
 │   │   ├── test_health.py
 │   │   ├── test_navigation_policy.py
 │   │   ├── test_session_persistence.py
+│   │   ├── test_session_runs.py
 │   │   └── test_sessions.py
 │   ├── requirements.txt         # runtime deps
 │   ├── requirements-dev.txt     # test/lint deps
@@ -114,12 +121,17 @@ tools), `db/` (models, migrations) and `workers/` (background jobs).
 | POST | `/api/v1/sessions` | Create a testing session (validates the target URL) |
 | GET | `/api/v1/sessions` | List sessions, newest first |
 | GET | `/api/v1/sessions/{id}` | Read one session |
+| POST | `/api/v1/sessions/{id}/start` | Open the target, record step 0, move the session to `running` |
+| POST | `/api/v1/sessions/{id}/steps` | Perform one validated action on the live page and record it |
+| GET | `/api/v1/sessions/{id}/steps` | Read the execution history, oldest first |
+| POST | `/api/v1/sessions/{id}/finish` | Close the page; `completed`, `failed` or `cancelled` |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
 `alembic upgrade head` before starting the API). Error bodies use FastAPI's standard
 `{"detail": ...}` shape: `422` for a malformed body, `400` for a refused target or an action that
-could not be performed, `404` for a missing session, `502`/`504` for a target the browser could not
-load or an element that never became actionable.
+could not be performed, `404` for a missing session, `409` when a session is not running or has spent
+its step or duration budget, `502`/`504` for a target the browser could not load or an element that
+never became actionable.
 
 ---
 
@@ -227,6 +239,38 @@ The test suite exercises this same service against an in-memory SQLite schema cr
 
 ---
 
+## Session execution (Day 7)
+
+A session can now be run. `POST /sessions/{id}/start` opens the target in a fresh browser context and
+records what it found as step 0; each `POST /sessions/{id}/steps` performs exactly one validated
+action on **that same page** and appends the result. This is the difference between Day 4 and Day 7:
+filling a search box and then clicking submit only means anything if the click lands on the page the
+fill left behind.
+
+| Piece | File | Responsibility |
+| --- | --- | --- |
+| Episode | `app/browser/engine.py` | `open_episode()` keeps one context and page open across steps; `close()` is idempotent |
+| Table | `app/models/step.py` | `session_steps`: ordered index, action, target, value length, duration, observation JSON, error |
+| Service | `app/services/runs.py` | Status transitions, budgets, one lock per session, history, episode registry |
+| Schema | `alembic/versions/0002_…` | Creates `session_steps` with a unique `(session_id, step_index)` |
+
+Budgets are enforced before the browser is touched, and they are read from the database rather than
+from a counter in memory:
+
+- `max_steps` — a step that would exceed it is refused with `409` and the page is left alone.
+- `max_duration_seconds` — measured from the run's first step, so a slow site cannot hold a session
+  open indefinitely.
+- One live episode per session and one step at a time per session, so two requests cannot interleave
+  into the same history.
+
+A failed action is still recorded — with its error and, when the page can still be read, an
+observation — so a failure leaves evidence instead of a gap. Finish the run with `completed`, `failed`
+or `cancelled`; a terminal session cannot be restarted, because re-opening one would make its history
+a lie. The registry of open pages is process-local: one uvicorn worker owns the runs it started, and a
+restart closes them. Resumable runs across processes are Day 20's problem (the job queue).
+
+---
+
 ## Getting started
 
 Requirements: Python 3.13+, Node 20+, Git, PostgreSQL 16+.
@@ -298,9 +342,11 @@ TestPilot AI will only test sites the operator owns or is authorised to test. Co
 far: SSRF protection that checks the URL's shape, blocks private/loopback/link-local literals, resolves
 hostnames before navigating and re-checks every request (so redirects are covered); a closed action set
 (click, fill, press — nothing else) whose targets and key names are validated against fixed grammars
-before Playwright sees them, each with its own bounded timeout; and browser isolation (fresh context,
-blocked service workers, no downloads). Still to come, per `docs/architecture.md`: per-session timeouts
-and action caps, and no arbitrary shell or Python execution by the model.
+before Playwright sees them, each with its own bounded timeout; browser isolation (fresh context,
+blocked service workers, no downloads); and per-session step and wall-clock budgets enforced in the
+service, not in a prompt. The model still gets no shell, no arbitrary Python and no file system: its
+only reachable capabilities are the three validated actions. There is no authentication yet — the API
+is a local development surface and must not be exposed publicly before Day 20.
 
 ---
 
