@@ -15,13 +15,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 
 from app.schemas.actions import BrowserAction
+from app.schemas.decisions import SessionDecisionResponse
 from app.schemas.session import SessionResponse
 from app.schemas.steps import SessionFinish, SessionRunResponse, SessionStepResponse
+from app.services.planner import PlannerService, get_planner
 from app.services.runs import SessionRunService, get_run_service
 
 router = APIRouter(prefix="/sessions", tags=["runs"])
 
 RunServiceDep = Annotated[SessionRunService, Depends(get_run_service)]
+PlannerDep = Annotated[PlannerService, Depends(get_planner)]
 
 BUDGET_RESPONSES: dict[int | str, dict[str, str]] = {
     409: {"description": "Session is not running, or its step/duration budget is spent"}
@@ -70,6 +73,28 @@ async def perform_step(
 )
 def list_steps(session_id: UUID, service: RunServiceDep) -> list[SessionStepResponse]:
     return service.list_steps(session_id)
+
+
+@router.post(
+    "/{session_id}/decide",
+    response_model=SessionDecisionResponse,
+    summary="Ask the model what to do next",
+    description=(
+        "Sends the objective, the stored step history and the latest page "
+        "observation to the decision model, and returns one validated action or a "
+        "finish decision. Nothing is performed on the page; executing a decision is "
+        "a separate `steps` call."
+    ),
+    responses={
+        **BUDGET_RESPONSES,
+        502: {"description": "The model failed, or returned an invalid decision"},
+        503: {"description": "No model API key is configured"},
+    },
+)
+async def decide_next_step(
+    session_id: UUID, planner: PlannerDep
+) -> SessionDecisionResponse:
+    return await planner.decide(session_id)
 
 
 @router.post(

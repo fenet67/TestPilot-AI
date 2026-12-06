@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parents[2]
@@ -38,6 +39,16 @@ class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql+psycopg://testpilot:testpilot@127.0.0.1:5432/testpilot"
     # Echo generated SQL to the console. Off by default; useful when debugging a query.
     DB_ECHO: bool = False
+
+    # Day 8: the decision model. The key is optional so the app, its docs and the
+    # whole test suite run without one; ``/decide`` answers 503 until it is set.
+    # A SecretStr keeps the value out of reprs, logs and tracebacks.
+    OPENAI_API_KEY: SecretStr | None = None
+    OPENAI_MODEL: str = "gpt-5-mini"
+    OPENAI_TIMEOUT_SECONDS: float = 30.0
+    # A decision is a tool call with a short reason, not an essay. Capping output
+    # bounds both latency and cost per step.
+    OPENAI_MAX_OUTPUT_TOKENS: int = 700
 
     @property
     def cors_origins(self) -> list[str]:

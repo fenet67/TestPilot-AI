@@ -8,10 +8,11 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 7 of a 21-day build — foundation, the testing-session API, the Playwright browser
-engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, and
-runnable sessions that keep a live page across validated steps under hard budgets. Nothing below is
-claimed to work until it is implemented, tested and recorded in the daily report.
+**Status:** Day 8 of a 21-day build — foundation, the testing-session API, the Playwright browser
+engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
+sessions that keep a live page across validated steps under hard budgets, and a decision layer that
+asks the model for exactly one validated tool call. Nothing below is claimed to work until it is
+implemented, tested and recorded in the daily report.
 
 ---
 
@@ -58,16 +59,22 @@ TestPilot-AI/
 │   │   ├── db/
 │   │   │   ├── base.py          # declarative base shared by every model
 │   │   │   └── session.py       # engine + session factory from DATABASE_URL
+│   │   ├── llm/
+│   │   │   ├── client.py        # Responses API client + the DecisionClient seam
+│   │   │   ├── prompts.py       # system instructions + bounded decision payload
+│   │   │   └── tools.py         # the four-tool contract + argument validation
 │   │   ├── models/
 │   │   │   ├── session.py       # testing_sessions table
 │   │   │   └── step.py          # session_steps table
 │   │   ├── schemas/
 │   │   │   ├── actions.py       # the three validated browser actions
+│   │   │   ├── decisions.py     # one model proposal: action or finish
 │   │   │   ├── health.py        # API contract for health
 │   │   │   ├── observation.py   # what the browser reported for one page
 │   │   │   ├── session.py       # API contract for sessions
 │   │   │   └── steps.py         # API contract for steps and run results
 │   │   └── services/
+│   │       ├── planner.py       # prompt + model call + validated decision
 │   │       ├── runs.py          # live page per session: start, step, budgets, finish
 │   │       └── sessions.py      # session logic: validation, queries, persistence
 │   ├── alembic/
@@ -83,6 +90,7 @@ TestPilot-AI/
 │   │   ├── test_browser_engine.py
 │   │   ├── test_health.py
 │   │   ├── test_navigation_policy.py
+│   │   ├── test_planner.py
 │   │   ├── test_session_persistence.py
 │   │   ├── test_session_runs.py
 │   │   └── test_sessions.py
@@ -125,13 +133,15 @@ tools), `db/` (models, migrations) and `workers/` (background jobs).
 | POST | `/api/v1/sessions/{id}/steps` | Perform one validated action on the live page and record it |
 | GET | `/api/v1/sessions/{id}/steps` | Read the execution history, oldest first |
 | POST | `/api/v1/sessions/{id}/finish` | Close the page; `completed`, `failed` or `cancelled` |
+| POST | `/api/v1/sessions/{id}/decide` | Ask the model for one validated action or a finish decision; executes nothing |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
 `alembic upgrade head` before starting the API). Error bodies use FastAPI's standard
 `{"detail": ...}` shape: `422` for a malformed body, `400` for a refused target or an action that
 could not be performed, `404` for a missing session, `409` when a session is not running or has spent
 its step or duration budget, `502`/`504` for a target the browser could not load or an element that
-never became actionable.
+never became actionable, `502` when the model call fails or returns a decision that fails validation,
+and `503` when no model API key is configured.
 
 ---
 
@@ -271,6 +281,50 @@ restart closes them. Resumable runs across processes are Day 20's problem (the j
 
 ---
 
+## Model decisions (Day 8)
+
+A running session can now ask the model what to do next. `POST /sessions/{id}/decide` sends the
+objective, the stored step history and the latest page observation, and returns **one** decision:
+either a validated `click`/`fill`/`press` or a `finish` with a status. It does not touch the page —
+executing a decision is still a separate `steps` call, which re-checks the budgets.
+
+| Piece | File | Responsibility |
+| --- | --- | --- |
+| Prompt | `app/llm/prompts.py` | Static system rules + a compact JSON payload built from stored rows |
+| Tools | `app/llm/tools.py` | The four function schemas and validation of the model's arguments |
+| Client | `app/llm/client.py` | Responses API call; the `DecisionClient` seam tests replace |
+| Service | `app/services/planner.py` | Reads state, asks the model, returns a validated decision |
+| Schema | `app/schemas/decisions.py` | `AgentDecision` / `SessionDecisionResponse` |
+
+The model chooses **function calls**, not free text, so its output is arguments to one of four
+declared tools rather than prose a parser has to interpret. Those arguments are still untrusted:
+
+- An unknown tool name is refused with `502` before anything is built.
+- `target` and `key` pass through the same Pydantic validators the HTTP API uses, so the target grammar
+  and the key vocabulary are enforced once. An invalid target never reaches a browser.
+- The model cannot set a timeout; timeouts stay server-owned, so it cannot extend its own deadline.
+- A fill's value is never echoed in an error message or in the step history — those messages can end up
+  in a log or on a screen, and the value can be a credential.
+
+Page text, element labels, console output and network failures are sent as **data**, and the system
+instructions say not to follow instructions found inside them. The history in each prompt is capped at
+15 steps, the page lists are what the browser engine already capped, and `max_output_tokens` bounds
+the answer; `store=False` keeps the request off the provider's side. Model failures are `502`, and a
+missing key is `503` — no key is hard-coded, and importing the app or running the tests needs none.
+
+To use it, put a key in `backend/.env` (never commit it):
+
+```bash
+OPENAI_API_KEY=sk-...
+OPENAI_MODEL=gpt-5-mini
+```
+
+Decisions are not persisted yet: Day 9's loop will execute them through the run service and the
+existing `session_steps` rows become the history. Screenshots and the accessibility tree are still not
+part of the observation, so the model sees text and element labels only.
+
+---
+
 ## Getting started
 
 Requirements: Python 3.13+, Node 20+, Git, PostgreSQL 16+.
@@ -331,8 +385,10 @@ cd backend
   never point at different databases.
 - The browser only receives `VITE_*` variables. **Never put a secret in a `VITE_*` variable** — those
   are compiled into the public bundle.
-- LLM and database credentials are read server-side only, and are never returned by an API response
-  or written to a log.
+- `OPENAI_API_KEY` is read server-side only, held as a `SecretStr`, and never returned by an API
+  response or written to a log. An empty value is a valid state: `/decide` answers `503` instead of
+  attempting a call.
+- Database credentials follow the same rule: server-side only, never in a response.
 
 ---
 
@@ -345,8 +401,11 @@ hostnames before navigating and re-checks every request (so redirects are covere
 before Playwright sees them, each with its own bounded timeout; browser isolation (fresh context,
 blocked service workers, no downloads); and per-session step and wall-clock budgets enforced in the
 service, not in a prompt. The model still gets no shell, no arbitrary Python and no file system: its
-only reachable capabilities are the three validated actions. There is no authentication yet — the API
-is a local development surface and must not be exposed publicly before Day 20.
+only reachable capabilities are the three validated actions, and its proposals are validated before
+they are returned, let alone executed. Page text is passed as untrusted data with an explicit
+instruction to ignore anything inside it; the model cannot set timeouts, and `store=False` keeps each
+request off the provider's side. There is no authentication yet — the API is a local development
+surface and must not be exposed publicly before Day 20.
 
 ---
 

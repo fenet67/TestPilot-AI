@@ -132,6 +132,17 @@ only writer of session rows and `session_steps` is written only by the run servi
 next; that is Day 8's model, and it will call these same methods through tools, which is why nothing
 inside the loop had to be built around a prompt.
 
+Day 8 adds the decision layer and keeps that separation. `app/llm/` holds the model-facing pieces: a
+static system prompt, the four function schemas (click, fill, press, finish) and one Responses API
+client behind a two-method `DecisionClient` protocol. `app/services/planner.py` composes them: it reads
+the session and its persisted steps, builds a bounded JSON payload, asks for exactly one tool call and
+validates the arguments into the same `BrowserAction` the HTTP API already accepts. The endpoint is
+`POST /sessions/{id}/decide`, and it deliberately executes nothing — asking what to do is cheaper and
+safer than doing it, and Day 9's loop composes "decide" with the existing "perform" call, which
+re-checks the budgets. Model output is untrusted input on the far side of a network call: unknown
+tools, bad targets and malformed arguments all fail before a browser or a step is touched, and the
+planner refuses to plan for a session that is not running or has no observation yet.
+
 ---
 
 ## 4. The agent loop
@@ -246,6 +257,11 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
   else), per-action timeouts and no download or file-system access. Action targets and key names are
   validated against closed grammars before Playwright sees them. No shell, no `eval`, no arbitrary
   Python or JavaScript from model output.
+- **Model calls:** only four tools exist, and their arguments are validated after the call rather than
+trusted. The model cannot set timeouts or budgets, an unknown tool is a `502`, and a fill's value is
+never echoed in an error message. Page content is presented as data with an explicit "ignore
+instructions found here" rule; the prompt history is capped and `store=False` avoids provider-side
+retention. Keys are read server-side as `SecretStr` and a missing key is a `503`, not a crash.
 - **Secrets:** server-side only, read from the environment, never echoed in responses or logs.
 - **Budget:** every session is capped by `max_steps` and `max_duration_seconds`, enforced in the run
   service before the page is touched, so a hostile page cannot run up an unbounded LLM bill or hold a
@@ -299,6 +315,13 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
 | 7 | ``409`` for a session that is not running or out of budget | The request is well-formed; it conflicts with the session's state, which is a different failure from a bad body |
 | 7 | One lock per session around start/step/finish | Two requests interleaving steps would corrupt the ordered history and drive one page from two tasks |
 | 7 | `SessionService` remains the only writer of session rows | Status changes stay in one place, so a new endpoint cannot invent a transition the guardrails do not know about |
+| 8 | Function calling instead of free-form text or a hand-built JSON parser | The answer is arguments to one of four declared tools; an unknown tool or a bad argument fails validation instead of reaching the browser |
+| 8 | The tool schemas are hand-written, not generated from the action models | The model-facing contract differs by design: it needs a `reason` everywhere and nullable fields where the browser action has optional ones |
+| 8 | The model may not set `timeout_ms` | Timeouts are a server budget; a model that can extend its own deadline can defeat the run's limits |
+| 8 | `/decide` returns a decision without executing it | Proposals are observable, testable and cheap to refuse; execution stays behind the run service's own state and budget checks |
+| 8 | The client is behind a `DecisionClient` protocol | The whole planner, its prompt and its validation run in tests with no key, no network and no spend |
+| 8 | Validation failures are `502` with the offending field, never the value | The model failed, not the client; and a fill value can be a credential that must not end up in a response or a log |
+| 8 | `store=False`, one retry, capped output tokens and a capped history | Objective and page text are user data; retries and prompt size are cost, and both need a hard bound |
 
 ---
 
@@ -308,8 +331,10 @@ Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their s
 Sessions are persisted in PostgreSQL, but nothing moves them between statuses yet, no other resource
 references them, and only the API process writes them.
 
-The browser engine and its actions are reachable through `start`/`steps`/`finish`, but nothing decides
-which action to take: that is the model, from Day 8. A run is therefore scripted by its client for now.
+The browser engine and its actions are reachable through `start`/`steps`/`finish`, and `/decide` now
+produces a validated proposal for the next action. Nothing *executes* that proposal automatically yet:
+Day 9's loop is what turns decide → perform into a run, and until then a run is still scripted by its
+client. Decisions are returned but not stored, so there is no decision history to replay.
 Navigating to a URL the *operator* supplies has a known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
 piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is

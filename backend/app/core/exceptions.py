@@ -101,6 +101,33 @@ class StepBudgetExhaustedError(SessionStateError):
         )
 
 
+class LLMNotConfiguredError(AppError):
+    """No model API key is configured, so no decision can be requested.
+
+    503 rather than 500: the service is correct but cannot act until an operator
+    sets ``OPENAI_API_KEY``. Saying so is more useful than a generic failure.
+    """
+
+    status_code = 503
+
+
+class LLMRequestFailedError(AppError):
+    """The model provider could not be reached, or returned nothing usable.
+
+    502: the failure is upstream, not in the request the client sent.
+    """
+
+    status_code = 502
+
+
+class InvalidModelDecisionError(LLMRequestFailedError):
+    """The model answered, but its choice or arguments failed validation.
+
+    Also a 502, and deliberately not a 400: the client asked a well-formed question;
+    the model produced a bad answer. Nothing from that answer reaches the browser.
+    """
+
+
 class RunDeadlineExceededError(SessionStateError):
     """The session's wall-clock budget is spent."""
 
