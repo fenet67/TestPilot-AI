@@ -8,11 +8,12 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 8 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 9 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
-sessions that keep a live page across validated steps under hard budgets, and a decision layer that
-asks the model for exactly one validated tool call. Nothing below is claimed to work until it is
-implemented, tested and recorded in the daily report.
+sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
+the model for exactly one validated tool call, and an agent loop that executes those decisions until
+the model finishes or a limit stops it. Nothing below is claimed to work until it is implemented,
+tested and recorded in the daily report.
 
 ---
 
@@ -44,7 +45,7 @@ TestPilot-AI/
 │   │   │   ├── errors.py        # domain error → HTTP response mapping
 │   │   │   └── routes/
 │   │   │       ├── health.py    # GET /api/v1/health
-│   │   │       ├── runs.py      # start / step / finish a session
+│   │   │       ├── runs.py      # start / step / decide / run / finish a session
 │   │   │       └── sessions.py  # POST/GET /api/v1/sessions
 │   │   ├── browser/
 │   │   │   ├── dom.py           # in-page script: compact DOM summary
@@ -70,10 +71,12 @@ TestPilot-AI/
 │   │   │   ├── actions.py       # the three validated browser actions
 │   │   │   ├── decisions.py     # one model proposal: action or finish
 │   │   │   ├── health.py        # API contract for health
+│   │   │   ├── loop.py          # agent-loop request, iterations and stop reason
 │   │   │   ├── observation.py   # what the browser reported for one page
 │   │   │   ├── session.py       # API contract for sessions
 │   │   │   └── steps.py         # API contract for steps and run results
 │   │   └── services/
+│   │       ├── agent_loop.py    # decide → perform → repeat, with deterministic stops
 │   │       ├── planner.py       # prompt + model call + validated decision
 │   │       ├── runs.py          # live page per session: start, step, budgets, finish
 │   │       └── sessions.py      # session logic: validation, queries, persistence
@@ -88,6 +91,7 @@ TestPilot-AI/
 │   │   ├── test_action_specs.py
 │   │   ├── test_browser_actions.py
 │   │   ├── test_browser_engine.py
+│   │   ├── test_agent_loop.py
 │   │   ├── test_health.py
 │   │   ├── test_navigation_policy.py
 │   │   ├── test_planner.py
@@ -118,8 +122,9 @@ TestPilot-AI/
 └── README.md
 ```
 
-As the project grows, `backend/app/` gains `agent/` (the execution loop), `browser/` (Playwright
-tools), `db/` (models, migrations) and `workers/` (background jobs).
+As the project grows, `backend/app/` gains `reporting/` (evidence and bug reports) and `workers/`
+(background jobs). The execution loop lives in `services/agent_loop.py`, beside the run shell it
+drives, rather than in a package of its own.
 
 ### API surface
 
@@ -134,6 +139,7 @@ tools), `db/` (models, migrations) and `workers/` (background jobs).
 | GET | `/api/v1/sessions/{id}/steps` | Read the execution history, oldest first |
 | POST | `/api/v1/sessions/{id}/finish` | Close the page; `completed`, `failed` or `cancelled` |
 | POST | `/api/v1/sessions/{id}/decide` | Ask the model for one validated action or a finish decision; executes nothing |
+| POST | `/api/v1/sessions/{id}/run` | Run the agent loop: decide, perform, repeat; closes the session when it stops |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
 `alembic upgrade head` before starting the API). Error bodies use FastAPI's standard
@@ -141,7 +147,9 @@ Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations
 could not be performed, `404` for a missing session, `409` when a session is not running or has spent
 its step or duration budget, `502`/`504` for a target the browser could not load or an element that
 never became actionable, `502` when the model call fails or returns a decision that fails validation,
-and `503` when no model API key is configured.
+and `503` when no model API key is configured. `/run` reports a limit-stop in its body rather than as
+an error: the session ends `cancelled` with a `stop_reason`, while a model failure returns `502`/`503`
+and leaves the session `running` so the loop can be retried.
 
 ---
 
@@ -319,9 +327,40 @@ OPENAI_API_KEY=sk-...
 OPENAI_MODEL=gpt-5-mini
 ```
 
-Decisions are not persisted yet: Day 9's loop will execute them through the run service and the
-existing `session_steps` rows become the history. Screenshots and the accessibility tree are still not
-part of the observation, so the model sees text and element labels only.
+Decisions are still not stored as rows of their own: an executed action becomes the usual
+`session_steps` row, and the loop's response carries each decision for that call, but a proposal the
+model made and did not act on (or that a limit prevented) has no stored record. Screenshots and the
+accessibility tree are still not part of the observation, so the model sees text and element labels
+only.
+
+---
+
+## The agent loop (Day 9)
+
+`POST /sessions/{id}/run` is the first endpoint that acts without a client choosing each step. It
+composes the Day 8 planner with the Day 7 run service: ask for one decision, perform its action,
+repeat. Every action still goes through `SessionRunService.perform`, so the step and duration budgets,
+the one-page-per-session rule and the target validation are exactly the ones a scripted client gets —
+the loop adds repetition, not capability.
+
+| Outcome | `stop_reason` | Session ends as |
+| --- | --- | --- |
+| The model calls `finish` | `finished` | the status it chose (`completed` / `failed`) |
+| `max_iterations` decisions were taken | `max_iterations` | `cancelled` |
+| `max_steps` is spent | `step_budget` | `cancelled` |
+| `max_duration_seconds` is spent | `duration_budget` | `cancelled` |
+
+The body is optional: `{"max_iterations": 10}` (1–50) caps model calls independently of the step
+budget, so a confused model cannot spend an unbounded number of requests. `cancelled` is the honest
+status for a limit — the objective was neither verified nor disproved, and `stop_reason` says which
+limit ended the run. A failed *action* is recorded as a step and the loop continues, because the next
+prompt contains the error and the page as it remains, so the model can try another target. A failed
+*model call* is a `502`/`503` and leaves the session `running`, so the client can retry without losing
+the live page. Two loops cannot drive one session at once; the second gets `409`.
+
+The response returns the session, the stop reason, and every decision with the step it produced
+(`step` is `null` for `finish`). The loop runs synchronously inside one HTTP request: streaming
+progress, mid-flight cancellation and resuming after a restart are still Day 20 work.
 
 ---
 

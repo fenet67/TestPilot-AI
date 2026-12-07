@@ -143,6 +143,17 @@ re-checks the budgets. Model output is untrusted input on the far side of a netw
 tools, bad targets and malformed arguments all fail before a browser or a step is touched, and the
 planner refuses to plan for a session that is not running or has no observation yet.
 
+Day 9 composes the two without giving the loop new powers. `AgentLoopService` asks the planner for a
+decision and, when it is an action, hands it to `SessionRunService.perform` — the same call the
+`steps` endpoint makes — then repeats. It stops when the model finishes, when `max_iterations` or the
+existing step/duration budget is reached, and closes the session with the model's status in the first
+case and `cancelled` in the others. Recoverable action errors are left to the model: the failed step is
+already persisted, so the next decision sees it. A model or transport error propagates and leaves the
+run open for a retry. The run service exposes its budget as a `RunBudget` so the loop can stop before
+buying a decision it could not execute; the authoritative checks remain inside `perform`. A
+per-session loop lock prevents two `/run` calls from interleaving decisions on one page, while the run
+service's own lock still guards each individual step.
+
 ---
 
 ## 4. The agent loop
@@ -322,6 +333,11 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 8 | The client is behind a `DecisionClient` protocol | The whole planner, its prompt and its validation run in tests with no key, no network and no spend |
 | 8 | Validation failures are `502` with the offending field, never the value | The model failed, not the client; and a fill value can be a credential that must not end up in a response or a log |
 | 8 | `store=False`, one retry, capped output tokens and a capped history | Objective and page text are user data; retries and prompt size are cost, and both need a hard bound |
+| 9 | The loop calls the same `perform` as the `steps` endpoint | Repetition needs no new action surface, so validation, budgets and locking stay in one place instead of being re-implemented for the model |
+| 9 | A limit stop is `cancelled`, with a separate `stop_reason` | A spent budget neither verifies nor disproves the objective; one status field would have to lie about which happened |
+| 9 | Failed actions continue; failed model calls propagate | A failed action is evidence the model can read and react to, while a failed model call is infrastructure — ending the session would hide a retryable error |
+| 9 | `max_iterations` is separate from `max_steps` | Steps bound browser work; decisions bound model requests, and a model can decide without producing a usable step |
+| 9 | The loop is one synchronous request | Streaming, cancellation and cross-process resume belong with the Day 20 job queue; an in-process loop that pretends otherwise would be a half-built scheduler |
 
 ---
 
@@ -331,11 +347,12 @@ Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their s
 Sessions are persisted in PostgreSQL, but nothing moves them between statuses yet, no other resource
 references them, and only the API process writes them.
 
-The browser engine and its actions are reachable through `start`/`steps`/`finish`, and `/decide` now
-produces a validated proposal for the next action. Nothing *executes* that proposal automatically yet:
-Day 9's loop is what turns decide → perform into a run, and until then a run is still scripted by its
-client. Decisions are returned but not stored, so there is no decision history to replay.
-Navigating to a URL the *operator* supplies has a known residual gap: DNS can change between our
+The browser engine and its actions are reachable through `start`/`steps`/`finish`, `/decide` produces
+a validated proposal, and `/run` now executes decisions until the model finishes or a limit stops it.
+That loop still lives inside one HTTP request: it cannot be streamed, cancelled mid-flight or resumed
+after a restart. Decisions are returned in that response but not stored as their own rows, so there is
+no decision history to replay or evaluate later. Navigating to a URL the *operator* supplies has a
+known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
 piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is
 finished explicitly — there is no reaper yet. Screenshots and the accessibility tree are not captured;

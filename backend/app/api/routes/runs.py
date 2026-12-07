@@ -12,12 +12,18 @@ a live page from two threads.
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Body, Depends, status
 
 from app.schemas.actions import BrowserAction
 from app.schemas.decisions import SessionDecisionResponse
+from app.schemas.loop import (
+    DEFAULT_MAX_ITERATIONS,
+    AgentLoopRequest,
+    AgentLoopResponse,
+)
 from app.schemas.session import SessionResponse
 from app.schemas.steps import SessionFinish, SessionRunResponse, SessionStepResponse
+from app.services.agent_loop import AgentLoopService, get_agent_loop
 from app.services.planner import PlannerService, get_planner
 from app.services.runs import SessionRunService, get_run_service
 
@@ -25,6 +31,7 @@ router = APIRouter(prefix="/sessions", tags=["runs"])
 
 RunServiceDep = Annotated[SessionRunService, Depends(get_run_service)]
 PlannerDep = Annotated[PlannerService, Depends(get_planner)]
+AgentLoopDep = Annotated[AgentLoopService, Depends(get_agent_loop)]
 
 BUDGET_RESPONSES: dict[int | str, dict[str, str]] = {
     409: {"description": "Session is not running, or its step/duration budget is spent"}
@@ -95,6 +102,33 @@ async def decide_next_step(
     session_id: UUID, planner: PlannerDep
 ) -> SessionDecisionResponse:
     return await planner.decide(session_id)
+
+
+@router.post(
+    "/{session_id}/run",
+    response_model=AgentLoopResponse,
+    summary="Run the agent loop",
+    description=(
+        "Drives the session until the model calls finish or a limit stops it: one "
+        "decision, one performed step, repeat. Each action still passes the run "
+        "service's state and budget checks. A limit ends the session as "
+        "'cancelled'; a model failure leaves it 'running' so the loop can be retried."
+    ),
+    responses={
+        **BUDGET_RESPONSES,
+        502: {"description": "The model failed, or returned an invalid decision"},
+        503: {"description": "No model API key is configured"},
+    },
+)
+async def run_agent_loop(
+    session_id: UUID,
+    loop: AgentLoopDep,
+    payload: Annotated[AgentLoopRequest | None, Body()] = None,
+) -> AgentLoopResponse:
+    max_iterations = (
+        DEFAULT_MAX_ITERATIONS if payload is None else payload.max_iterations
+    )
+    return await loop.run(session_id, max_iterations=max_iterations)
 
 
 @router.post(

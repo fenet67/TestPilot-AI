@@ -28,7 +28,8 @@ import asyncio
 import contextlib
 from collections import defaultdict
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from pydantic import HttpUrl
@@ -51,6 +52,33 @@ from app.schemas.steps import SessionStepResponse
 from app.services.sessions import SessionService, _as_utc, get_session_service
 
 MAX_ERROR_LENGTH = 500
+
+
+@dataclass(frozen=True)
+class RunBudget:
+    """The run's remaining step and wall-clock budgets, read at one moment.
+
+    Exposed so the agent loop can decide *before* asking the model whether another
+    step is even possible. The authoritative enforcement still happens in
+    :meth:`SessionRunService.perform`, which checks the same values again.
+    """
+
+    steps_used: int
+    max_steps: int
+    elapsed_seconds: float
+    max_duration_seconds: int
+
+    @property
+    def steps_remaining(self) -> int:
+        return max(0, self.max_steps - self.steps_used)
+
+    @property
+    def steps_exhausted(self) -> bool:
+        return self.steps_used >= self.max_steps
+
+    @property
+    def deadline_exceeded(self) -> bool:
+        return self.elapsed_seconds > self.max_duration_seconds
 
 
 class SessionRunService:
@@ -120,17 +148,14 @@ class SessionRunService:
             if episode is None or session.status != SessionStatus.RUNNING:
                 raise SessionNotRunningError(session_id)
 
-            used = self._step_count(session_id)
-            if used >= session.limits.max_steps:
-                raise StepBudgetExhaustedError(session_id, session.limits.max_steps)
-
-            started_at = self._run_started_at(session_id)
-            if started_at is not None and self._now() - started_at > timedelta(
-                seconds=session.limits.max_duration_seconds
-            ):
+            budget = self.budget(session_id)
+            if budget.steps_exhausted:
+                raise StepBudgetExhaustedError(session_id, budget.max_steps)
+            if budget.deadline_exceeded:
                 raise RunDeadlineExceededError(
-                    session_id, session.limits.max_duration_seconds
+                    session_id, budget.max_duration_seconds
                 )
+            used = budget.steps_used
 
             try:
                 result = await episode.perform(action)
@@ -160,6 +185,24 @@ class SessionRunService:
                 observation=result.observation,
                 error=None,
             )
+
+    def budget(self, session_id: UUID) -> RunBudget:
+        """Read the run's remaining budgets from persisted state.
+
+        The step count and start time come from ``session_steps``, so the answer is
+        the same across requests and cannot drift from the history it describes.
+        """
+        session = self._sessions.get_session(session_id)
+        started_at = self._run_started_at(session_id)
+        elapsed = (
+            0.0 if started_at is None else (self._now() - started_at).total_seconds()
+        )
+        return RunBudget(
+            steps_used=self._step_count(session_id),
+            max_steps=session.limits.max_steps,
+            elapsed_seconds=elapsed,
+            max_duration_seconds=session.limits.max_duration_seconds,
+        )
 
     def list_steps(self, session_id: UUID) -> list[SessionStepResponse]:
         """The session's history, oldest first."""
