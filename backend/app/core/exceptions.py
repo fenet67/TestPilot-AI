@@ -120,7 +120,15 @@ class LLMRequestFailedError(AppError):
     status_code = 502
 
 
-class InvalidModelDecisionError(LLMRequestFailedError):
+class InvalidModelOutputError(LLMRequestFailedError):
+    """The model answered, but its structured output failed validation.
+
+    A 502 for the same reason as any other model failure: the client asked a
+    well-formed question and the upstream model produced something unusable.
+    """
+
+
+class InvalidModelDecisionError(InvalidModelOutputError):
     """The model answered, but its choice or arguments failed validation.
 
     Also a 502, and deliberately not a 400: the client asked a well-formed question;

@@ -3,7 +3,9 @@
 ``DecisionClient`` is the seam the planner depends on, and it has a deliberately tiny
 surface: send instructions, a user payload and a list of tools; get back one tool call.
 That is all the loop needs, and it is enough to substitute a fake in tests without a
-network, an API key or a cent of spend.
+network, an API key or a cent of spend. ``StructuredClient`` is the second, equally
+small seam: ask for one JSON object in a declared schema (Day 10's test plan) and get
+back its text, validated by the caller.
 
 ``OpenAIResponsesClient`` implements it with the Responses API and ``store=False``:
 the objective and page text are the user's data, so the request is not retained
@@ -54,6 +56,26 @@ class DecisionClient(Protocol):
     ) -> ToolCall: ...
 
 
+class StructuredClient(Protocol):
+    """What the plan service needs: one JSON answer in a declared shape.
+
+    The raw text is returned rather than a parsed object so validation stays in
+    ``app/llm/plans.py``, where it can be tested without a provider.
+    """
+
+    @property
+    def model(self) -> str: ...
+
+    async def generate_structured(
+        self,
+        *,
+        instructions: str,
+        content: str,
+        schema: dict[str, object],
+        schema_name: str,
+    ) -> str: ...
+
+
 class OpenAIResponsesClient:
     """A Responses API client that always answers with one function call."""
 
@@ -79,6 +101,8 @@ class OpenAIResponsesClient:
             if max_output_tokens is not None
             else settings.OPENAI_MAX_OUTPUT_TOKENS
         )
+        # A plan is several cases of prose, so it needs its own, larger cap.
+        self._plan_max_output_tokens = settings.OPENAI_PLAN_MAX_OUTPUT_TOKENS
         self._client: AsyncOpenAI | None = None
 
     @property
@@ -103,6 +127,42 @@ class OpenAIResponsesClient:
             )
 
         raise LLMRequestFailedError("The model returned no tool call.")
+
+    async def generate_structured(
+        self,
+        *,
+        instructions: str,
+        content: str,
+        schema: dict[str, object],
+        schema_name: str,
+    ) -> str:
+        """Ask for one JSON object constrained by ``schema`` and return its text."""
+        client = self._ensure_client()
+        try:
+            response = await client.responses.create(
+                model=self._model,
+                instructions=instructions,
+                input=content,
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": schema_name,
+                        "schema": schema,
+                        "strict": True,
+                    }
+                },
+                max_output_tokens=self._plan_max_output_tokens,
+                store=False,
+            )
+        except OpenAIError as exc:
+            raise LLMRequestFailedError(
+                f"The model request failed ({type(exc).__name__})."
+            ) from exc
+
+        output = response.output_text
+        if not output:
+            raise LLMRequestFailedError("The model returned no structured output.")
+        return output
 
     def _ensure_client(self) -> AsyncOpenAI:
         """Build the SDK client on first use, or refuse with a clear 503."""

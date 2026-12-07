@@ -21,10 +21,12 @@ from app.schemas.loop import (
     AgentLoopRequest,
     AgentLoopResponse,
 )
+from app.schemas.plans import SessionPlanResponse
 from app.schemas.session import SessionResponse
 from app.schemas.steps import SessionFinish, SessionRunResponse, SessionStepResponse
 from app.services.agent_loop import AgentLoopService, get_agent_loop
 from app.services.planner import PlannerService, get_planner
+from app.services.planning import PlanService, get_plan_service
 from app.services.runs import SessionRunService, get_run_service
 
 router = APIRouter(prefix="/sessions", tags=["runs"])
@@ -32,6 +34,7 @@ router = APIRouter(prefix="/sessions", tags=["runs"])
 RunServiceDep = Annotated[SessionRunService, Depends(get_run_service)]
 PlannerDep = Annotated[PlannerService, Depends(get_planner)]
 AgentLoopDep = Annotated[AgentLoopService, Depends(get_agent_loop)]
+PlanDep = Annotated[PlanService, Depends(get_plan_service)]
 
 BUDGET_RESPONSES: dict[int | str, dict[str, str]] = {
     409: {"description": "Session is not running, or its step/duration budget is spent"}
@@ -102,6 +105,27 @@ async def decide_next_step(
     session_id: UUID, planner: PlannerDep
 ) -> SessionDecisionResponse:
     return await planner.decide(session_id)
+
+
+@router.post(
+    "/{session_id}/plan",
+    response_model=SessionPlanResponse,
+    summary="Ask the model for a test plan",
+    description=(
+        "Sends the objective and the latest page observation to the model and "
+        "returns a schema-validated test plan of 1–7 cases. Nothing is performed on "
+        "the page; the plan describes what the run should verify."
+    ),
+    responses={
+        **BUDGET_RESPONSES,
+        502: {"description": "The model failed, or returned an invalid plan"},
+        503: {"description": "No model API key is configured"},
+    },
+)
+async def plan_session(
+    session_id: UUID, service: PlanDep
+) -> SessionPlanResponse:
+    return await service.plan(session_id)
 
 
 @router.post(

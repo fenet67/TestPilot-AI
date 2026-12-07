@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     # A decision is a tool call with a short reason, not an essay. Capping output
     # bounds both latency and cost per step.
     OPENAI_MAX_OUTPUT_TOKENS: int = 700
+    # A test plan is several cases of prose, so it gets a larger cap than a decision.
+    OPENAI_PLAN_MAX_OUTPUT_TOKENS: int = 1500
 
     @property
     def cors_origins(self) -> list[str]:

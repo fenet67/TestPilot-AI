@@ -78,6 +78,29 @@ def build_decision_input(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def build_plan_input(
+    session: SessionResponse, steps: list[SessionStepResponse]
+) -> str:
+    """Assemble the user payload for a test plan, as compact JSON.
+
+    A plan describes what to test, not what has been tried, so it does not need the
+    step history: the objective, the limits and the page the run already observed are
+    the whole input. That also keeps the plan request small and cheap.
+    """
+    latest = _latest_observation(steps)
+    payload = {
+        "objective": session.objective,
+        "target_url": session.url,
+        "limits": {
+            "max_steps": session.limits.max_steps,
+            "max_duration_seconds": session.limits.max_duration_seconds,
+        },
+        "available_actions": ["click", "fill", "press"],
+        "page": None if latest is None else _page(latest),
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def _latest_observation(steps: list[SessionStepResponse]) -> PageObservation | None:
     for step in reversed(steps):
         if step.observation is not None:

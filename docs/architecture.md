@@ -154,6 +154,17 @@ buying a decision it could not execute; the authoritative checks remain inside `
 per-session loop lock prevents two `/run` calls from interleaving decisions on one page, while the run
 service's own lock still guards each individual step.
 
+Day 10 adds the plan, and chooses a different model interface for a different shape of answer. A
+decision is one action, so it is a tool call; a plan is an object with a summary and 1–7 cases, so it
+is requested with **Structured Outputs** — a strict JSON Schema sent with the request, then checked
+again by Pydantic when it arrives. The second check is the one that matters: a provider constraining
+its own output is not validation inside this process, and a schema change is a code change that the
+test suite can inspect. Bounds live in `app/schemas/plans.py` rather than in the JSON Schema because
+strict mode supports only a subset of the language and rejects unknown keywords. `PlanService` reads
+stored state exactly like the planner — it never touches the page — so `/plan` can be called on a
+running session without changing its history, and the same `409`-before-`model` rule applies to a
+session with no observation.
+
 ---
 
 ## 4. The agent loop
@@ -169,7 +180,7 @@ Per-step state, held by the Session Manager (not by the model):
 | `step` | Enforces `max_steps`; makes the loop provably finite — **implemented Day 7** (counted from `session_steps`) |
 | `deadline` | Wall-clock budget, independent of step count — **implemented Day 7** (from the run's first step) |
 | `history` | Tool calls + results, replayed into context and stored for audit — **stored Day 7**, replayed Day 9 |
-| `plan` | Lets the model re-plan without losing the objective |
+| `plan` | Lets the model re-plan without losing the objective — **generated Day 10**, not persisted |
 | `visited_urls` | Prevents loops on the same page |
 | `action_counts` | Detects repeated identical actions (thrashing) — deferred until a model can actually thrash |
 
@@ -338,6 +349,10 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 9 | Failed actions continue; failed model calls propagate | A failed action is evidence the model can read and react to, while a failed model call is infrastructure — ending the session would hide a retryable error |
 | 9 | `max_iterations` is separate from `max_steps` | Steps bound browser work; decisions bound model requests, and a model can decide without producing a usable step |
 | 9 | The loop is one synchronous request | Streaming, cancellation and cross-process resume belong with the Day 20 job queue; an in-process loop that pretends otherwise would be a half-built scheduler |
+| 10 | A test plan uses Structured Outputs, not function calling | A plan is one object with several cases, not one action; a strict schema describes it without a tool named for a verb the agent cannot perform |
+| 10 | The plan schema is checked again with Pydantic | Provider-side schema enforcement is not validation in this process; the same answer must pass our own closed models before it is returned |
+| 10 | Size limits live in Pydantic, not in the JSON Schema | Strict mode rejects unsupported keywords as request errors, and a Pydantic bound is enforced on every answer regardless of provider behaviour |
+| 10 | `/plan` produces a plan but does not store or execute it | A plan is observable and cheap to refuse; persisting cases and deriving pass/fail from evidence is the next slice, not a claim this endpoint can make |
 
 ---
 
@@ -351,7 +366,9 @@ The browser engine and its actions are reachable through `start`/`steps`/`finish
 a validated proposal, and `/run` now executes decisions until the model finishes or a limit stops it.
 That loop still lives inside one HTTP request: it cannot be streamed, cancelled mid-flight or resumed
 after a restart. Decisions are returned in that response but not stored as their own rows, so there is
-no decision history to replay or evaluate later. Navigating to a URL the *operator* supplies has a
+no decision history to replay or evaluate later. A test plan is generated on demand but has no table
+of its own either: there is no stored plan to fetch, and its cases are not yet executed or marked
+passed/failed, so nothing in the API reports a case result. Navigating to a URL the *operator* supplies has a
 known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
 piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is

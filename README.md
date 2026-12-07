@@ -8,12 +8,12 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 9 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 10 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
-the model for exactly one validated tool call, and an agent loop that executes those decisions until
-the model finishes or a limit stops it. Nothing below is claimed to work until it is implemented,
-tested and recorded in the daily report.
+the model for exactly one validated tool call, an agent loop that executes those decisions until the
+model finishes or a limit stops it, and a structured test plan generated with Structured Outputs.
+Nothing below is claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
 
@@ -61,8 +61,9 @@ TestPilot-AI/
 │   │   │   ├── base.py          # declarative base shared by every model
 │   │   │   └── session.py       # engine + session factory from DATABASE_URL
 │   │   ├── llm/
-│   │   │   ├── client.py        # Responses API client + the DecisionClient seam
-│   │   │   ├── prompts.py       # system instructions + bounded decision payload
+│   │   │   ├── client.py        # Responses API client + the DecisionClient/StructuredClient seams
+│   │   │   ├── plans.py         # test-plan JSON Schema, instructions and parser
+│   │   │   ├── prompts.py       # system instructions + bounded decision and plan payloads
 │   │   │   └── tools.py         # the four-tool contract + argument validation
 │   │   ├── models/
 │   │   │   ├── session.py       # testing_sessions table
@@ -73,11 +74,13 @@ TestPilot-AI/
 │   │   │   ├── health.py        # API contract for health
 │   │   │   ├── loop.py          # agent-loop request, iterations and stop reason
 │   │   │   ├── observation.py   # what the browser reported for one page
+│   │   │   ├── plans.py         # bounded test plan and its cases
 │   │   │   ├── session.py       # API contract for sessions
 │   │   │   └── steps.py         # API contract for steps and run results
 │   │   └── services/
 │   │       ├── agent_loop.py    # decide → perform → repeat, with deterministic stops
 │   │       ├── planner.py       # prompt + model call + validated decision
+│   │       ├── planning.py      # structured test plan from stored state
 │   │       ├── runs.py          # live page per session: start, step, budgets, finish
 │   │       └── sessions.py      # session logic: validation, queries, persistence
 │   ├── alembic/
@@ -93,6 +96,7 @@ TestPilot-AI/
 │   │   ├── test_browser_engine.py
 │   │   ├── test_agent_loop.py
 │   │   ├── test_health.py
+│   │   ├── test_planning.py
 │   │   ├── test_navigation_policy.py
 │   │   ├── test_planner.py
 │   │   ├── test_session_persistence.py
@@ -139,6 +143,7 @@ drives, rather than in a package of its own.
 | GET | `/api/v1/sessions/{id}/steps` | Read the execution history, oldest first |
 | POST | `/api/v1/sessions/{id}/finish` | Close the page; `completed`, `failed` or `cancelled` |
 | POST | `/api/v1/sessions/{id}/decide` | Ask the model for one validated action or a finish decision; executes nothing |
+| POST | `/api/v1/sessions/{id}/plan` | Ask the model for a schema-validated test plan; executes nothing |
 | POST | `/api/v1/sessions/{id}/run` | Run the agent loop: decide, perform, repeat; closes the session when it stops |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
@@ -149,7 +154,9 @@ its step or duration budget, `502`/`504` for a target the browser could not load
 never became actionable, `502` when the model call fails or returns a decision that fails validation,
 and `503` when no model API key is configured. `/run` reports a limit-stop in its body rather than as
 an error: the session ends `cancelled` with a `stop_reason`, while a model failure returns `502`/`503`
-and leaves the session `running` so the loop can be retried.
+and leaves the session `running` so the loop can be retried. `/plan` follows `/decide`: `409` for a
+session that is not running, `502` for a model failure or a plan that fails validation, `503` without
+a key.
 
 ---
 
@@ -364,6 +371,38 @@ progress, mid-flight cancellation and resuming after a restart are still Day 20 
 
 ---
 
+## Test plans (Day 10)
+
+`POST /sessions/{id}/plan` asks the model for the strategy the run should follow: a summary and 1–7
+ordered test cases, each with a title, the behaviour it exercises, the observable outcome that proves
+it, and a priority. Like `/decide` it executes nothing — the page is not touched and no step is added —
+so a plan can be read, rejected or regenerated before it costs a browser action.
+
+A plan is an object with several fields, not one tool call, so this endpoint uses **Structured
+Outputs** rather than function calling: the JSON Schema is sent with `strict: True`, the provider
+constrains the answer to it, and Pydantic checks the same shape again in this process.
+
+| Piece | File | Responsibility |
+| --- | --- | --- |
+| Instructions + schema | `app/llm/plans.py` | Static planning prompt, closed JSON Schema, parser |
+| Payload | `app/llm/prompts.py` | Objective, limits, available actions and the observed page |
+| Client | `app/llm/client.py` | `StructuredClient` seam and the Responses API request |
+| Service | `app/services/planning.py` | Reads state, asks the model, validates the plan |
+| Schema | `app/schemas/plans.py` | `TestPlan`, `TestCase`, `SessionPlanResponse` |
+
+The bounds live in Pydantic, not in the JSON Schema: strict mode supports only a subset of the
+schema language, where an unsupported keyword is a request error rather than a guardrail. So the
+provider constrains *shape* and this process enforces *size* — at most 7 cases, and capped lengths on
+every field. An answer that misses either check is a `502` with the offending field named and the
+content itself left out of the message. Planning a session that is not running, or has no observation
+yet, is a `409` before any model call.
+
+Plans are not persisted yet: the response carries the plan for that request, but there is no
+`test_plans` table, so a plan cannot be fetched later, and its cases are not yet executed or marked
+passed/failed. That is the next slice, not something this endpoint pretends to do.
+
+---
+
 ## Getting started
 
 Requirements: Python 3.13+, Node 20+, Git, PostgreSQL 16+.
@@ -425,8 +464,8 @@ cd backend
 - The browser only receives `VITE_*` variables. **Never put a secret in a `VITE_*` variable** — those
   are compiled into the public bundle.
 - `OPENAI_API_KEY` is read server-side only, held as a `SecretStr`, and never returned by an API
-  response or written to a log. An empty value is a valid state: `/decide` answers `503` instead of
-  attempting a call.
+  response or written to a log. An empty value is a valid state: `/decide` and `/plan` answer `503`
+  instead of attempting a call.
 - Database credentials follow the same rule: server-side only, never in a response.
 
 ---
@@ -439,7 +478,8 @@ hostnames before navigating and re-checks every request (so redirects are covere
 (click, fill, press — nothing else) whose targets and key names are validated against fixed grammars
 before Playwright sees them, each with its own bounded timeout; browser isolation (fresh context,
 blocked service workers, no downloads); and per-session step and wall-clock budgets enforced in the
-service, not in a prompt. The model still gets no shell, no arbitrary Python and no file system: its
+service, not in a prompt. Model answers are validated twice: the provider is constrained by a strict
+schema, and Pydantic checks the same shape again before anything is stored or executed. The model still gets no shell, no arbitrary Python and no file system: its
 only reachable capabilities are the three validated actions, and its proposals are validated before
 they are returned, let alone executed. Page text is passed as untrusted data with an explicit
 instruction to ignore anything inside it; the model cannot set timeouts, and `store=False` keeps each
