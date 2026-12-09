@@ -22,12 +22,15 @@ import json
 from datetime import UTC, datetime
 
 from app.schemas.observation import PageObservation
+from app.schemas.plans import PlannedCase
 from app.schemas.session import SessionResponse
 from app.schemas.steps import SessionStepResponse
 
 MAX_HISTORY_STEPS = 15
 MAX_PAGE_ERRORS = 5
 MAX_PAGE_FAILURES = 5
+MAX_EVIDENCE_STEPS = 15
+MAX_EVIDENCE_TEXT = 400
 
 SYSTEM_INSTRUCTIONS = """\
 You are TestPilot AI, an autonomous web-testing agent driving one real browser page.
@@ -99,6 +102,70 @@ def build_plan_input(
         "page": None if latest is None else _page(latest),
     }
     return json.dumps(payload, ensure_ascii=False)
+
+
+def select_evidence_steps(
+    steps: list[SessionStepResponse],
+) -> list[SessionStepResponse]:
+    """The steps shown to the evaluator, and therefore the steps a verdict may cite.
+
+    The first step is always included: it is the page as the run found it, which is
+    evidence for the "does the page expose its controls" cases. The rest are the most
+    recent steps, capped so a long run cannot make the request unbounded.
+    """
+    if len(steps) <= MAX_EVIDENCE_STEPS:
+        return list(steps)
+    first = steps[0]
+    recent = steps[-(MAX_EVIDENCE_STEPS - 1) :]
+    return [first, *(step for step in recent if step.index != first.index)]
+
+
+def build_evaluation_input(
+    session: SessionResponse,
+    cases: list[PlannedCase],
+    steps: list[SessionStepResponse],
+) -> str:
+    """Assemble the user payload for judging a plan against recorded evidence.
+
+    Only the selected steps are sent, and only their indexes may be cited. The case
+    definitions are the only trusted part besides the objective and the URL.
+    """
+    payload = {
+        "objective": session.objective,
+        "target_url": session.url,
+        "cases": [
+            {
+                "case_id": str(case.case_id),
+                "title": case.title,
+                "goal": case.goal,
+                "expected_outcome": case.expected_outcome,
+                "priority": case.priority,
+            }
+            for case in cases
+        ],
+        "steps": [_evidence_step(step) for step in steps],
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def _evidence_step(step: SessionStepResponse) -> dict[str, object]:
+    """One step with enough page detail to judge a case, and no raw HTML."""
+    observation = step.observation
+    page = None
+    if observation is not None:
+        page = {
+            "url": observation.final_url,
+            "title": observation.dom.title,
+            "headings": observation.dom.headings[:5],
+            "text": observation.dom.text_excerpt[:MAX_EVIDENCE_TEXT],
+        }
+    return {
+        "step": step.index,
+        "action": step.action,
+        "target": step.target,
+        "error": step.error,
+        "page": page,
+    }
 
 
 def _latest_observation(steps: list[SessionStepResponse]) -> PageObservation | None:

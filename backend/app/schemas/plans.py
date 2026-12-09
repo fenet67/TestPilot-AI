@@ -1,9 +1,14 @@
-"""Schemas for a structured test plan.
+"""Schemas for a structured test plan and its results.
 
 A *plan* is the strategy a session should follow: a small ordered set of test cases,
 each stating what to exercise and what the browser can observe to call it verified.
 It is deliberately not a script — a case has no selectors and no fixed click
 sequence, because the loop still decides each action from the live page.
+
+``TestCase`` and ``TestPlan`` are the shape the *model* must produce. ``PlannedCase``
+and ``PlanDetail`` are the shape the *API* returns: the same fields plus a stored case
+id, its position, its verdict and the steps that support that verdict. Keeping the two
+apart means a verdict can never be smuggled in as part of the model's plan.
 
 The bounds are enforced here rather than in the JSON Schema sent to the provider.
 Strict Structured Outputs supports only a subset of JSON Schema, where an unsupported
@@ -11,6 +16,8 @@ keyword is a request error; a Pydantic bound, by contrast, is checked on every a
 and cannot be skipped by a model that ignores the schema.
 """
 
+from datetime import datetime
+from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
@@ -21,12 +28,40 @@ MAX_SUMMARY_LENGTH = 600
 MAX_TITLE_LENGTH = 120
 MAX_GOAL_LENGTH = 300
 MAX_OUTCOME_LENGTH = 400
+MAX_NOTE_LENGTH = 500
 
 TestPriority = Literal["high", "medium", "low"]
 
+# The verdicts the model may return. ``pending`` is a stored state, never a model
+# answer: a case starts pending and only an evaluation moves it.
+CASE_VERDICTS: tuple[str, ...] = ("passed", "failed", "skipped")
+CaseVerdict = Literal["passed", "failed", "skipped"]
+
+
+class PlanCaseStatus(StrEnum):
+    """Where a planned case stands."""
+
+    PENDING = "pending"
+    PASSED = "passed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
+class PlanStatus(StrEnum):
+    """The derived state of a whole plan.
+
+    It is never stored: it is computed from the case verdicts, so it cannot disagree
+    with them.
+    """
+
+    PENDING = "pending"
+    PARTIAL = "partial"
+    PASSED = "passed"
+    FAILED = "failed"
+
 
 class TestCase(BaseModel):
-    """One case in a plan: what to verify, and what proves it."""
+    """One case in a plan: what to verify, and what proves it (model output)."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -51,7 +86,7 @@ class TestCase(BaseModel):
 
 
 class TestPlan(BaseModel):
-    """The model's whole answer: a summary and a bounded list of cases."""
+    """The model's whole plan answer: a summary and a bounded list of cases."""
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
@@ -67,9 +102,36 @@ class TestPlan(BaseModel):
     )
 
 
+class PlannedCase(TestCase):
+    """A stored case, with its identity and its verdict once evidence exists."""
+
+    case_id: UUID
+    position: int = Field(ge=0, description="Zero-based order inside the plan.")
+    status: PlanCaseStatus
+    evidence_step_indexes: list[int] = Field(
+        default_factory=list, description="Steps the verdict relies on."
+    )
+    note: str | None = Field(default=None, max_length=MAX_NOTE_LENGTH)
+    evaluated_at: datetime | None = None
+
+
+class PlanDetail(BaseModel):
+    """A plan as returned by the API: its summary and its cases."""
+
+    summary: str
+    test_cases: list[PlannedCase]
+
+
 class SessionPlanResponse(BaseModel):
-    """The result of asking the model for a plan."""
+    """The result of asking for a plan, or for the verdicts on one."""
 
     session_id: UUID
+    plan_id: UUID
+    version: int = Field(description="1 for the first plan, +1 for each re-plan.")
+    status: PlanStatus = Field(description="Derived from the case verdicts.")
     model: str = Field(description="The model that produced the plan.")
-    plan: TestPlan
+    evaluated_by_model: str | None = Field(
+        default=None, description="The model that judged the cases, if any."
+    )
+    plan: PlanDetail
+    created_at: datetime

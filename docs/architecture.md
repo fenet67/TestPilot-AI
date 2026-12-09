@@ -165,6 +165,16 @@ stored state exactly like the planner — it never touches the page — so `/pla
 running session without changing its history, and the same `409`-before-`model` rule applies to a
 session with no observation.
 
+Day 11 turns the plan into stored state and adds the step the roadmap calls "evaluate". A plan is
+versioned (`session_plans.version` unique per session) rather than overwritten, because a verdict has
+to belong to the exact plan it judged. Cases live in their own table with a stored status, the cited
+step indexes and a note. Evaluation is a second Structured Outputs call, but the model is not the
+authority: `app/llm/evaluations.py` requires one verdict per planned case, a `passed`/`failed` verdict
+with at least one citation, and citations that point at steps the prompt actually contained. The
+plan's overall status is derived from those rows, so it cannot disagree with them. Evaluation is
+allowed after `finish`, because evidence is a stored step, not a live page — the opposite of the
+planning rule.
+
 ---
 
 ## 4. The agent loop
@@ -180,7 +190,7 @@ Per-step state, held by the Session Manager (not by the model):
 | `step` | Enforces `max_steps`; makes the loop provably finite — **implemented Day 7** (counted from `session_steps`) |
 | `deadline` | Wall-clock budget, independent of step count — **implemented Day 7** (from the run's first step) |
 | `history` | Tool calls + results, replayed into context and stored for audit — **stored Day 7**, replayed Day 9 |
-| `plan` | Lets the model re-plan without losing the objective — **generated Day 10**, not persisted |
+| `plan` | Lets the model re-plan without losing the objective — **generated Day 10, stored Day 11** (versioned) |
 | `visited_urls` | Prevents loops on the same page |
 | `action_counts` | Detects repeated identical actions (thrashing) — deferred until a model can actually thrash |
 
@@ -352,23 +362,28 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 10 | A test plan uses Structured Outputs, not function calling | A plan is one object with several cases, not one action; a strict schema describes it without a tool named for a verb the agent cannot perform |
 | 10 | The plan schema is checked again with Pydantic | Provider-side schema enforcement is not validation in this process; the same answer must pass our own closed models before it is returned |
 | 10 | Size limits live in Pydantic, not in the JSON Schema | Strict mode rejects unsupported keywords as request errors, and a Pydantic bound is enforced on every answer regardless of provider behaviour |
-| 10 | `/plan` produces a plan but does not store or execute it | A plan is observable and cheap to refuse; persisting cases and deriving pass/fail from evidence is the next slice, not a claim this endpoint can make |
+| 10 | `/plan` produced a plan without storing it on the first slice | The endpoint proved the schema and the refusal path first; Day 11 added the tables once the answer had been reviewed |
+| 11 | Plans are versioned, not overwritten | A verdict must belong to the plan it judged; re-planning must not rewrite history it already reported on |
+| 11 | Cases are rows with a stored status | A result is queried and reported on, not just read whole; a JSON blob would make `passed`/`failed` impossible to filter or count |
+| 11 | The model's verdict is checked against the steps that were shown | A citation is evidence only if it points at a real step; a verdict that cites nothing (or a step nobody took) is a fabricated result, not a result |
+| 11 | The plan's status is derived from its cases | One source of truth: the two values cannot drift apart, and re-evaluation updates both together |
+| 11 | Evaluation is allowed after the session is finished | Evidence is persisted with the step; refusing to read it once the page is closed would hide the results of every run |
 
 ---
 
 ## 9. Deliberately not built yet
 
 Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their scheduled days.
-Sessions are persisted in PostgreSQL, but nothing moves them between statuses yet, no other resource
-references them, and only the API process writes them.
+Sessions, steps, plans and case results are persisted in PostgreSQL, but only the API process writes
+them and nothing yet moves a session between statuses on its own.
 
 The browser engine and its actions are reachable through `start`/`steps`/`finish`, `/decide` produces
 a validated proposal, and `/run` now executes decisions until the model finishes or a limit stops it.
 That loop still lives inside one HTTP request: it cannot be streamed, cancelled mid-flight or resumed
 after a restart. Decisions are returned in that response but not stored as their own rows, so there is
-no decision history to replay or evaluate later. A test plan is generated on demand but has no table
-of its own either: there is no stored plan to fetch, and its cases are not yet executed or marked
-passed/failed, so nothing in the API reports a case result. Navigating to a URL the *operator* supplies has a
+no decision history to replay or evaluate later. A plan and its case verdicts are stored, but the loop
+does not read the plan: it does not execute the cases in order, and a failed case does not trigger a
+re-plan. Nothing collects screenshots as case evidence yet. Navigating to a URL the *operator* supplies has a
 known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
 piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is

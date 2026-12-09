@@ -8,12 +8,13 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 10 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 11 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that executes those decisions until the
-model finishes or a limit stops it, and a structured test plan generated with Structured Outputs.
-Nothing below is claimed to work until it is implemented, tested and recorded in the daily report.
+model finishes or a limit stops it, and a structured test plan that is stored and judged case by case
+against the steps the run recorded. Nothing below is claimed to work until it is implemented, tested
+and recorded in the daily report.
 
 ---
 
@@ -62,10 +63,12 @@ TestPilot-AI/
 │   │   │   └── session.py       # engine + session factory from DATABASE_URL
 │   │   ├── llm/
 │   │   │   ├── client.py        # Responses API client + the DecisionClient/StructuredClient seams
+│   │   │   ├── evaluations.py   # case-verdict schema, instructions and parser
 │   │   │   ├── plans.py         # test-plan JSON Schema, instructions and parser
-│   │   │   ├── prompts.py       # system instructions + bounded decision and plan payloads
+│   │   │   ├── prompts.py       # system instructions + bounded decision, plan and evidence payloads
 │   │   │   └── tools.py         # the four-tool contract + argument validation
 │   │   ├── models/
+│   │   │   ├── plan.py          # session_plans and session_test_cases tables
 │   │   │   ├── session.py       # testing_sessions table
 │   │   │   └── step.py          # session_steps table
 │   │   ├── schemas/
@@ -80,14 +83,15 @@ TestPilot-AI/
 │   │   └── services/
 │   │       ├── agent_loop.py    # decide → perform → repeat, with deterministic stops
 │   │       ├── planner.py       # prompt + model call + validated decision
-│   │       ├── planning.py      # structured test plan from stored state
+│   │       ├── planning.py      # stored test plans and evidence-based case verdicts
 │   │       ├── runs.py          # live page per session: start, step, budgets, finish
 │   │       └── sessions.py      # session logic: validation, queries, persistence
 │   ├── alembic/
 │   │   ├── env.py               # reads DATABASE_URL from app settings
 │   │   └── versions/
 │   │       ├── 0001_create_testing_sessions.py
-│   │       └── 0002_create_session_steps.py
+│   │       ├── 0002_create_session_steps.py
+│   │       └── 0003_create_session_plans.py
 │   ├── alembic.ini
 │   ├── tests/
 │   │   ├── conftest.py
@@ -143,7 +147,9 @@ drives, rather than in a package of its own.
 | GET | `/api/v1/sessions/{id}/steps` | Read the execution history, oldest first |
 | POST | `/api/v1/sessions/{id}/finish` | Close the page; `completed`, `failed` or `cancelled` |
 | POST | `/api/v1/sessions/{id}/decide` | Ask the model for one validated action or a finish decision; executes nothing |
-| POST | `/api/v1/sessions/{id}/plan` | Ask the model for a schema-validated test plan; executes nothing |
+| POST | `/api/v1/sessions/{id}/plan` | Ask the model for a schema-validated test plan and store it as a new version |
+| GET | `/api/v1/sessions/{id}/plan` | Read the latest stored plan and its case verdicts |
+| POST | `/api/v1/sessions/{id}/plan/evaluate` | Judge every case from the recorded steps; stores passed/failed/skipped |
 | POST | `/api/v1/sessions/{id}/run` | Run the agent loop: decide, perform, repeat; closes the session when it stops |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
@@ -156,7 +162,8 @@ and `503` when no model API key is configured. `/run` reports a limit-stop in it
 an error: the session ends `cancelled` with a `stop_reason`, while a model failure returns `502`/`503`
 and leaves the session `running` so the loop can be retried. `/plan` follows `/decide`: `409` for a
 session that is not running, `502` for a model failure or a plan that fails validation, `503` without
-a key.
+a key. `GET /plan` is a `404` before the session has been planned, and `/plan/evaluate` is a `404`
+without a stored plan, a `409` when no step has been performed yet, and `502`/`503` like `/plan`.
 
 ---
 
@@ -371,7 +378,7 @@ progress, mid-flight cancellation and resuming after a restart are still Day 20 
 
 ---
 
-## Test plans (Day 10)
+## Test plans and results (Days 10–11)
 
 `POST /sessions/{id}/plan` asks the model for the strategy the run should follow: a summary and 1–7
 ordered test cases, each with a title, the behaviour it exercises, the observable outcome that proves
@@ -387,8 +394,9 @@ constrains the answer to it, and Pydantic checks the same shape again in this pr
 | Instructions + schema | `app/llm/plans.py` | Static planning prompt, closed JSON Schema, parser |
 | Payload | `app/llm/prompts.py` | Objective, limits, available actions and the observed page |
 | Client | `app/llm/client.py` | `StructuredClient` seam and the Responses API request |
-| Service | `app/services/planning.py` | Reads state, asks the model, validates the plan |
-| Schema | `app/schemas/plans.py` | `TestPlan`, `TestCase`, `SessionPlanResponse` |
+| Service | `app/services/planning.py` | Generates, stores, reads and evaluates plans |
+| Schema | `app/schemas/plans.py` | `TestPlan` (model output), `PlannedCase`, `SessionPlanResponse` |
+| Tables | `app/models/plan.py` | `session_plans` (one row per version) and `session_test_cases` |
 
 The bounds live in Pydantic, not in the JSON Schema: strict mode supports only a subset of the
 schema language, where an unsupported keyword is a request error rather than a guardrail. So the
@@ -397,9 +405,33 @@ every field. An answer that misses either check is a `502` with the offending fi
 content itself left out of the message. Planning a session that is not running, or has no observation
 yet, is a `409` before any model call.
 
-Plans are not persisted yet: the response carries the plan for that request, but there is no
-`test_plans` table, so a plan cannot be fetched later, and its cases are not yet executed or marked
-passed/failed. That is the next slice, not something this endpoint pretends to do.
+### Stored plans and case verdicts (Day 11)
+
+`POST /plan` now writes the plan to `session_plans` and its cases to `session_test_cases`, so
+`GET /sessions/{id}/plan` returns it later. A second `/plan` call does not overwrite the first: it
+stores version 2, and version 1 keeps its results, so a verdict always belongs to the plan it judged.
+
+`POST /sessions/{id}/plan/evaluate` asks the model to judge the latest plan against the steps the run
+already recorded. It is a separate call because evidence arrives while the run acts, and the judgement
+usually happens after the run has stopped — evaluation therefore works on a finished session, unlike
+planning. The model answers only `passed`, `failed` or `skipped` for each case, and must cite the step
+numbers it relied on.
+
+The answer is checked by this process, not trusted:
+
+- every case is judged exactly once, and no unknown case is accepted;
+- a `passed` or `failed` verdict must cite at least one step;
+- every cited step must exist and must have been in the prompt (the first step and the most recent 14,
+capped like the decision history);
+- the plan's own status is **derived** from the stored verdicts — `pending` (nothing judged),
+`partial` (some cases pending), `failed` (any failure), `passed` (all judged, none failed).
+`skipped` is a reported gap, not a failure.
+
+A bad answer is a `502` and stores nothing; the cases stay `pending`. The page is never touched by
+either endpoint, so evaluation cannot change the evidence it is reading.
+
+Not done yet: the loop does not read the plan, so it does not try to execute each case in turn, and
+nothing is re-planned when a case fails. That is the next slice.
 
 ---
 
@@ -464,8 +496,8 @@ cd backend
 - The browser only receives `VITE_*` variables. **Never put a secret in a `VITE_*` variable** — those
   are compiled into the public bundle.
 - `OPENAI_API_KEY` is read server-side only, held as a `SecretStr`, and never returned by an API
-  response or written to a log. An empty value is a valid state: `/decide` and `/plan` answer `503`
-  instead of attempting a call.
+  response or written to a log. An empty value is a valid state: `/decide`, `/plan` and
+  `/plan/evaluate` answer `503` instead of attempting a call.
 - Database credentials follow the same rule: server-side only, never in a response.
 
 ---

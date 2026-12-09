@@ -17,7 +17,12 @@ from sqlalchemy.pool import StaticPool
 
 from app.db.base import Base
 from app.main import app
-from app.models import SessionStep, TestingSession  # noqa: F401  (registers tables)
+from app.models import (  # noqa: F401  (registers tables)
+    SessionPlan,
+    SessionStep,
+    SessionTestCase,
+    TestingSession,
+)
 from app.services.sessions import SessionService, get_session_service
 
 

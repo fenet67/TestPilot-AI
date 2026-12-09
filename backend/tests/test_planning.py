@@ -141,6 +141,7 @@ def make_plan_client(
                 session_service=sessions,
                 run_service=runs,
                 client=fake,  # type: ignore[arg-type]
+                session_factory=session_factory,
             )
             app.dependency_overrides[get_session_service] = lambda: sessions
             app.dependency_overrides[get_run_service] = lambda: runs
@@ -182,6 +183,51 @@ def test_plan_returns_the_validated_cases(make_plan_client) -> None:
     # Planning observes stored state only: no step was added and nothing was performed.
     steps = client.get(f"{SESSIONS_URL}/{session_id}/steps").json()
     assert [step["action"] for step in steps] == ["observe"]
+
+
+def test_the_plan_is_stored_and_read_back(make_plan_client) -> None:
+    client, _ = make_plan_client(json.dumps(VALID_PLAN))
+    session_id = _started_session(client)
+
+    created = client.post(f"{SESSIONS_URL}/{session_id}/plan").json()
+    fetched = client.get(f"{SESSIONS_URL}/{session_id}/plan")
+
+    assert fetched.status_code == 200
+    body = fetched.json()
+    assert body["plan_id"] == created["plan_id"]
+    assert body["version"] == 1
+    assert body["status"] == "pending"
+    assert body["model"] == "fake-model"
+    assert body["evaluated_by_model"] is None
+    assert [case["case_id"] for case in body["plan"]["test_cases"]] == [
+        case["case_id"] for case in created["plan"]["test_cases"]
+    ]
+    assert all(case["status"] == "pending" for case in body["plan"]["test_cases"])
+
+
+def test_replanning_stores_a_new_version_and_keeps_the_old_one(make_plan_client) -> None:
+    client, _ = make_plan_client(json.dumps(VALID_PLAN))
+    session_id = _started_session(client)
+
+    first = client.post(f"{SESSIONS_URL}/{session_id}/plan").json()
+    second = client.post(f"{SESSIONS_URL}/{session_id}/plan").json()
+
+    assert second["version"] == 2
+    assert second["plan_id"] != first["plan_id"]
+    assert client.get(f"{SESSIONS_URL}/{session_id}/plan").json()["plan_id"] == second[
+        "plan_id"
+    ]
+
+
+def test_reading_a_plan_that_was_never_created_is_404(make_plan_client) -> None:
+    client, fake = make_plan_client(json.dumps(VALID_PLAN))
+    created = client.post(SESSIONS_URL, json={"url": TARGET, "objective": OBJECTIVE})
+    session_id = created.json()["id"]
+
+    response = client.get(f"{SESSIONS_URL}/{session_id}/plan")
+
+    assert response.status_code == 404
+    assert fake.requests == []
 
 
 def test_the_model_receives_the_objective_the_page_and_the_schema(make_plan_client) -> None:

@@ -112,9 +112,9 @@ async def decide_next_step(
     response_model=SessionPlanResponse,
     summary="Ask the model for a test plan",
     description=(
-        "Sends the objective and the latest page observation to the model and "
-        "returns a schema-validated test plan of 1–7 cases. Nothing is performed on "
-        "the page; the plan describes what the run should verify."
+        "Sends the objective and the latest page observation to the model, validates "
+        "the answer and stores it as a new plan version (1, then 2, …). Nothing is "
+        "performed on the page; the plan describes what the run should verify."
     ),
     responses={
         **BUDGET_RESPONSES,
@@ -126,6 +126,43 @@ async def plan_session(
     session_id: UUID, service: PlanDep
 ) -> SessionPlanResponse:
     return await service.plan(session_id)
+
+
+@router.get(
+    "/{session_id}/plan",
+    response_model=SessionPlanResponse,
+    summary="Read the stored test plan",
+    description=(
+        "Returns the session's latest stored plan and its case verdicts, if they have "
+        "been evaluated. A session that was never planned is a 404."
+    ),
+    responses={404: {"description": "The session has no stored plan"}},
+)
+def get_plan(session_id: UUID, service: PlanDep) -> SessionPlanResponse:
+    return service.get_plan(session_id)
+
+
+@router.post(
+    "/{session_id}/plan/evaluate",
+    response_model=SessionPlanResponse,
+    summary="Judge the plan's cases from evidence",
+    description=(
+        "Sends the latest plan and the recorded steps to the model and stores one "
+        "verdict per case: passed, failed or skipped, plus the step indexes that "
+        "support it. A verdict may only cite steps that exist; the plan's overall "
+        "status is derived from the verdicts. The page is not touched."
+    ),
+    responses={
+        404: {"description": "The session has no stored plan"},
+        409: {"description": "The session has no performed step to judge yet"},
+        502: {"description": "The model failed, or returned an invalid evaluation"},
+        503: {"description": "No model API key is configured"},
+    },
+)
+async def evaluate_plan(
+    session_id: UUID, service: PlanDep
+) -> SessionPlanResponse:
+    return await service.evaluate(session_id)
 
 
 @router.post(

@@ -101,6 +101,21 @@ class StepBudgetExhaustedError(SessionStateError):
         )
 
 
+class PlanNotFoundError(AppError):
+    """The session has no stored plan yet.
+
+    404 rather than 409: there is no plan to return or evaluate, and asking again
+    without planning first will not help.
+    """
+
+    status_code = 404
+
+    def __init__(self, session_id: UUID) -> None:
+        super().__init__(
+            f"Session '{session_id}' has no test plan; create one with POST /plan first."
+        )
+
+
 class LLMNotConfiguredError(AppError):
     """No model API key is configured, so no decision can be requested.
 
