@@ -14,6 +14,9 @@ Two deliberate choices:
 * ``step_index`` is unique per session. That makes the ordering a database fact
   instead of a convention, so two concurrent writes cannot produce an ambiguous
   history — the second one fails rather than silently interleaving.
+* ``case_id`` (Day 12) says which planned case a step served. It is written by the
+  loop, which knows the focus, rather than inferred later from the page — so the
+  evidence for a case can be selected without guessing.
 
 Column types stay portable (``Uuid``, ``String``, ``JSON``, ``DateTime``) so the same
 model runs on PostgreSQL in development and SQLite in the test suite.
@@ -51,6 +54,13 @@ class SessionStep(Base):
     duration_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     observation: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    # Which planned case this step served, when the run was driving a stored plan.
+    # It is a plain nullable reference, not a foreign key: a plan row can only be
+    # deleted together with its session, which deletes the steps too, so a dangling
+    # id cannot happen — and a column without the constraint migrates on SQLite too.
+    case_id: Mapped[UUID | None] = mapped_column(
+        Uuid(as_uuid=True), nullable=True, index=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     def __repr__(self) -> str:

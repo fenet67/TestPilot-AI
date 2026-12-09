@@ -8,13 +8,13 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 11 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 12 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
-the model for exactly one validated tool call, an agent loop that executes those decisions until the
-model finishes or a limit stops it, and a structured test plan that is stored and judged case by case
-against the steps the run recorded. Nothing below is claimed to work until it is implemented, tested
-and recorded in the daily report.
+the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
+and executes those decisions until the model finishes or a limit stops it, and a structured plan that
+is stored and judged case by case against the steps the run recorded. Nothing below is claimed to work
+until it is implemented, tested and recorded in the daily report.
 
 ---
 
@@ -99,6 +99,7 @@ TestPilot-AI/
 │   │   ├── test_browser_actions.py
 │   │   ├── test_browser_engine.py
 │   │   ├── test_agent_loop.py
+│   │   ├── test_plan_loop.py
 │   │   ├── test_health.py
 │   │   ├── test_planning.py
 │   │   ├── test_navigation_policy.py
@@ -150,7 +151,7 @@ drives, rather than in a package of its own.
 | POST | `/api/v1/sessions/{id}/plan` | Ask the model for a schema-validated test plan and store it as a new version |
 | GET | `/api/v1/sessions/{id}/plan` | Read the latest stored plan and its case verdicts |
 | POST | `/api/v1/sessions/{id}/plan/evaluate` | Judge every case from the recorded steps; stores passed/failed/skipped |
-| POST | `/api/v1/sessions/{id}/run` | Run the agent loop: decide, perform, repeat; closes the session when it stops |
+| POST | `/api/v1/sessions/{id}/run` | Run the agent loop, working the stored plan's cases in order; closes the session when it stops |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
 `alembic upgrade head` before starting the API). Error bodies use FastAPI's standard
@@ -372,9 +373,33 @@ prompt contains the error and the page as it remains, so the model can try anoth
 *model call* is a `502`/`503` and leaves the session `running`, so the client can retry without losing
 the live page. Two loops cannot drive one session at once; the second gets `409`.
 
-The response returns the session, the stop reason, and every decision with the step it produced
-(`step` is `null` for `finish`). The loop runs synchronously inside one HTTP request: streaming
-progress, mid-flight cancellation and resuming after a restart are still Day 20 work.
+The response returns the session, the stop reason, every decision with the step it produced (`step` is
+`null` for `finish`), the plan version the loop followed and the cases it closed. The loop runs
+synchronously inside one HTTP request: streaming progress, mid-flight cancellation and resuming after
+a restart are still Day 20 work.
+
+### The loop follows the plan (Day 12)
+
+When the session has a stored plan, `/run` reads its latest version once, at the start of the call,
+and works the cases in order. The decision payload names the current case — its title, goal, expected
+outcome, priority, its place in the order and the titles still to come — so the model works one case
+at a time instead of improvising over the whole objective.
+
+A fifth tool, `next_case`, is how the model moves on. It takes only a `reason`: it says "this case is
+done" and makes no verdict, because passed/failed/skipped still comes from `/plan/evaluate` and its
+stored evidence. The loop records which case each step served in `session_steps.case_id`, so a case's
+steps can be selected later without guessing.
+
+Two deterministic bounds keep the plan from becoming a new way to loop forever:
+
+- each case has its own allowance of `MAX_ACTIONS_PER_CASE` (6) steps; when it is spent, the loop
+  closes the case and moves on *without* a model call, so one unverifiable case cannot eat the run's
+  step budget;
+- `max_iterations`, `max_steps` and `max_duration_seconds` still stop the run exactly as before.
+
+After the last case the loop continues on the objective alone, so the model still chooses how the run
+ends. `next_case` with no case in focus is a `502` (a bad model answer) and leaves the session
+`running`. A session that was never planned runs exactly as it did on Day 9.
 
 ---
 
@@ -430,8 +455,14 @@ capped like the decision history);
 A bad answer is a `502` and stores nothing; the cases stay `pending`. The page is never touched by
 either endpoint, so evaluation cannot change the evidence it is reading.
 
-Not done yet: the loop does not read the plan, so it does not try to execute each case in turn, and
-nothing is re-planned when a case fails. That is the next slice.
+### Following the plan (Day 12)
+
+The loop reads the latest stored plan and works its cases in order (see the agent-loop section above);
+the model moves from one case to the next with the `next_case` tool, and every step records the case it
+served. A case that cannot be exercised is still evidence: it ends as `skipped` when evaluated.
+
+Not done yet: a failed case does not trigger a re-plan, and the loop does not evaluate as it goes —
+`/plan/evaluate` remains a separate call after the evidence exists.
 
 ---
 

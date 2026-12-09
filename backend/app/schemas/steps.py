@@ -12,8 +12,9 @@ observation is itself evidence: it says the page was not readable.
 
 from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.observation import PageObservation
 from app.schemas.session import SessionResponse
@@ -33,6 +34,12 @@ class SessionStepResponse(BaseModel):
     duration_ms: int
     observation: PageObservation | None = None
     error: str | None = None
+    case_id: UUID | None = Field(
+        default=None,
+        description=(
+            "The planned case this step served, when the run was driving a stored plan."
+        ),
+    )
     created_at: datetime
 
 

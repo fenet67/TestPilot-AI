@@ -24,6 +24,7 @@ from app.schemas.actions import ActionResult, FillAction
 from app.schemas.observation import DomSnapshot, PageObservation
 from app.services.agent_loop import AgentLoopService, get_agent_loop
 from app.services.planner import PlannerService, get_planner
+from app.services.planning import PlanService, get_plan_service
 from app.services.runs import SessionRunService, get_run_service
 from app.services.sessions import SessionService, get_session_service
 
@@ -112,6 +113,15 @@ class ScriptedClient:
         return result
 
 
+class NoPlanClient:
+    """The loop reads a plan's absence; these tests never create one."""
+
+    model = "fake-model"
+
+    async def generate_structured(self, **kwargs):
+        raise AssertionError("this test never plans")
+
+
 class Clock:
     def __init__(self) -> None:
         self.value = datetime.now(UTC)
@@ -160,10 +170,17 @@ def make_loop(
                 run_service=runs,
                 client=model,  # type: ignore[arg-type]
             )
-            loop = AgentLoopService(planner=planner, runs=runs)
+            plan_service = PlanService(
+                session_service=sessions,
+                run_service=runs,
+                client=NoPlanClient(),  # type: ignore[arg-type]
+                session_factory=session_factory,
+            )
+            loop = AgentLoopService(planner=planner, runs=runs, plans=plan_service)
             app.dependency_overrides[get_session_service] = lambda: sessions
             app.dependency_overrides[get_run_service] = lambda: runs
             app.dependency_overrides[get_planner] = lambda: planner
+            app.dependency_overrides[get_plan_service] = lambda: plan_service
             app.dependency_overrides[get_agent_loop] = lambda: loop
             client = stack.enter_context(TestClient(app))
             return client, engine, model

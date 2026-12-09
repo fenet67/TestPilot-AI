@@ -110,6 +110,20 @@ class PlanService:
         plan_row, case_rows = self._latest_plan(session_id)
         return _to_response(session_id, plan_row, case_rows)
 
+    def latest_plan(self, session_id: UUID) -> SessionPlanResponse | None:
+        """The latest plan, or ``None`` — for callers to whom planning is optional.
+
+        The loop uses this: a session that was never planned is a normal run, not an
+        error, while ``GET /plan`` must still answer ``404`` so a client can tell the
+        two apart.
+        """
+        self._sessions.get_session(session_id)
+        try:
+            plan_row, case_rows = self._latest_plan(session_id)
+        except PlanNotFoundError:
+            return None
+        return _to_response(session_id, plan_row, case_rows)
+
     async def evaluate(self, session_id: UUID) -> SessionPlanResponse:
         """Judge every case of the latest plan against the recorded steps."""
         session = self._sessions.get_session(session_id)

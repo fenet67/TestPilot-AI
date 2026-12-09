@@ -134,11 +134,19 @@ class SessionRunService:
         self._episodes[session_id] = episode
         return running, step
 
-    async def perform(self, session_id: UUID, action: BrowserAction) -> SessionStepResponse:
+    async def perform(
+        self,
+        session_id: UUID,
+        action: BrowserAction,
+        *,
+        case_id: UUID | None = None,
+    ) -> SessionStepResponse:
         """Perform one validated action and append it to the session's history.
 
         Budgets are checked *before* anything happens to the page, so a refused step
-        costs no browser work and leaves the history untouched.
+        costs no browser work and leaves the history untouched. ``case_id`` is written
+        onto the step so a planned case's evidence can be selected later; the loop
+        passes it, and a manually stepped run simply leaves it null.
         """
         self._sessions.get_session(session_id)
 
@@ -172,6 +180,7 @@ class SessionRunService:
                     duration_ms=0,
                     observation=observation,
                     error=str(exc)[:MAX_ERROR_LENGTH],
+                    case_id=case_id,
                 )
                 raise
 
@@ -184,6 +193,7 @@ class SessionRunService:
                 duration_ms=result.duration_ms,
                 observation=result.observation,
                 error=None,
+                case_id=case_id,
             )
 
     def budget(self, session_id: UUID) -> RunBudget:
@@ -271,6 +281,7 @@ class SessionRunService:
         duration_ms: int,
         observation: PageObservation | None,
         error: str | None,
+        case_id: UUID | None = None,
     ) -> SessionStepResponse:
         """Persist one step and return it in the API shape."""
         record = SessionStep(
@@ -285,6 +296,7 @@ class SessionRunService:
                 None if observation is None else observation.model_dump(mode="json")
             ),
             error=error,
+            case_id=case_id,
             created_at=self._now(),
         )
         with self._session_factory.begin() as db:
@@ -317,5 +329,6 @@ def _to_response(record: SessionStep) -> SessionStepResponse:
             else PageObservation.model_validate(record.observation)
         ),
         error=record.error,
+        case_id=record.case_id,
         created_at=_as_utc(record.created_at),
     )

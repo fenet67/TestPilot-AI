@@ -1,10 +1,13 @@
 """Schemas for one model decision.
 
 A decision is the model's *proposal*, not an executed step: ``kind="action"`` carries
-one already-validated :data:`BrowserAction`, and ``kind="finish"`` carries the status
-the run should end with. Keeping the two apart means a decision can be shown, logged
-and tested without touching the page — and Day 9 can execute it only after the same
-checks the HTTP API applies.
+one already-validated :data:`BrowserAction`, ``kind="finish"`` carries the status the
+run should end with, and ``kind="next_case"`` says the current planned case is done.
+Keeping them apart means a decision can be shown, logged and tested without touching
+the page — and Day 9 can execute it only after the same checks the HTTP API applies.
+
+``next_case`` is not a verdict: the model says "move on", this process records it, and
+the case's passed/failed/skipped status still comes from evidence in Day 11's evaluator.
 
 ``reason`` is required on both kinds because a proposal without a rationale is not
 reviewable. It is capped rather than rejected: a long rationale is harmless and
@@ -22,7 +25,7 @@ from app.schemas.steps import TerminalStatus
 MAX_REASON_LENGTH = 500
 MAX_SUMMARY_LENGTH = 1_000
 
-DecisionKind = Literal["action", "finish"]
+DecisionKind = Literal["action", "finish", "next_case"]
 
 
 class AgentDecision(BaseModel):

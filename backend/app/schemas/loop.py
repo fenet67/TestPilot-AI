@@ -9,9 +9,14 @@ That is why the response carries one entry per decision with its step, plus a cl
 yields a verdict (``completed``/``failed``). ``max_iterations`` and the two budgets
 end a run that was neither verified nor disproved, so the loop closes it as
 ``cancelled``.
+
+Day 12 adds ``cases``: the planned cases the loop worked through, in order, with how
+many steps each one used and what moved the loop on. A case closed by ``step_cap`` was
+not abandoned by the model — the loop took it away, so one case cannot eat the run.
 """
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -52,10 +57,32 @@ class AgentLoopIteration(BaseModel):
     )
 
 
+class AgentLoopCase(BaseModel):
+    """One planned case the loop worked through."""
+
+    case_id: UUID
+    position: int = Field(description="Zero-based order inside the plan.")
+    title: str
+    steps: int = Field(description="Performed steps attributed to this case.")
+    closed_by: Literal["model", "step_cap"] = Field(
+        description=(
+            "'model' when the model called next_case, 'step_cap' when the loop moved "
+            "on because the case had spent its own step allowance."
+        )
+    )
+
+
 class AgentLoopResponse(BaseModel):
     """What the loop did, and why it stopped."""
 
     session: SessionResponse = Field(description="The session's state after the loop.")
     iterations: int = Field(description="How many decisions were taken.")
     stop_reason: StopReason
+    plan_version: int | None = Field(
+        default=None,
+        description="The stored plan the loop followed; null when the session has none.",
+    )
+    cases: list[AgentLoopCase] = Field(
+        default_factory=list, description="The planned cases that were closed, in order."
+    )
     decisions: list[AgentLoopIteration]

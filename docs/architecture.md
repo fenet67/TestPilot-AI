@@ -68,11 +68,11 @@ app/
   api/routes/     HTTP surface only: parse request → call a service → return schema
   schemas/        Pydantic models: the API contract, validated on the way out
   core/           configuration, logging, security utilities
-  services/       business logic (sessions, runs; planning, evaluation) [Day 2, 7]
+  services/       business logic (sessions, runs; planning, evaluation, loop) [Day 2, 7, 9–12]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
-  models/         ORM tables (testing_sessions, session_steps)         [Day 6–7]
+  models/         ORM tables (sessions, steps, plans, cases)           [Day 6–7, 11]
 ```
 
 Rules:
@@ -175,6 +175,18 @@ plan's overall status is derived from those rows, so it cannot disagree with the
 allowed after `finish`, because evidence is a stored step, not a live page — the opposite of the
 planning rule.
 
+Day 12 closes the gap between the plan and the loop without letting the plan become a second source of
+truth. `AgentLoopService` reads the latest plan version once per call and works its cases in order; the
+decision payload carries the current case, so the model acts on one case instead of the whole
+objective. The model moves on with a fifth tool, `next_case`, whose only argument is a reason: it
+reports "this case is done" and makes no verdict, because case status still comes from stored
+evidence. Each performed step records the case it served (`session_steps.case_id`), so a case's
+evidence can be selected later without inferring it from the page. Two deterministic bounds keep this
+finite: a case has its own step allowance (`MAX_ACTIONS_PER_CASE`), spent without a model call, and
+the existing iteration, step and duration limits still apply. After the last case the loop falls back
+to the objective alone, so the model still decides how the run ends — Day 12 guides the run, it does
+not hand the verdict to the plan.
+
 ---
 
 ## 4. The agent loop
@@ -190,7 +202,7 @@ Per-step state, held by the Session Manager (not by the model):
 | `step` | Enforces `max_steps`; makes the loop provably finite — **implemented Day 7** (counted from `session_steps`) |
 | `deadline` | Wall-clock budget, independent of step count — **implemented Day 7** (from the run's first step) |
 | `history` | Tool calls + results, replayed into context and stored for audit — **stored Day 7**, replayed Day 9 |
-| `plan` | Lets the model re-plan without losing the objective — **generated Day 10, stored Day 11** (versioned) |
+| `plan` | Lets the model re-plan without losing the objective — **generated Day 10, stored Day 11** (versioned), **followed case by case Day 12** |
 | `visited_urls` | Prevents loops on the same page |
 | `action_counts` | Detects repeated identical actions (thrashing) — deferred until a model can actually thrash |
 
@@ -368,6 +380,10 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 11 | The model's verdict is checked against the steps that were shown | A citation is evidence only if it points at a real step; a verdict that cites nothing (or a step nobody took) is a fabricated result, not a result |
 | 11 | The plan's status is derived from its cases | One source of truth: the two values cannot drift apart, and re-evaluation updates both together |
 | 11 | Evaluation is allowed after the session is finished | Evidence is persisted with the step; refusing to read it once the page is closed would hide the results of every run |
+| 12 | The loop reads the plan once per call | A plan that changed mid-run would make the report describe a plan that was never executed; a new plan is a new version and a new call |
+| 12 | `next_case` is a signal, not a verdict | The model may only say "move on"; passed/failed/skipped stays derived from stored evidence, so the plan cannot be passed by the agent's own opinion |
+| 12 | A planned case has its own step allowance | Otherwise one case that cannot be exercised, or a model that keeps retrying it, could spend the whole step budget before the cases that matter |
+| 12 | Steps store the case they served | Evidence for a case is then selected by fact, not inferred from timestamps or page text, and a manually stepped run simply leaves it null |
 
 ---
 
@@ -378,12 +394,13 @@ Sessions, steps, plans and case results are persisted in PostgreSQL, but only th
 them and nothing yet moves a session between statuses on its own.
 
 The browser engine and its actions are reachable through `start`/`steps`/`finish`, `/decide` produces
-a validated proposal, and `/run` now executes decisions until the model finishes or a limit stops it.
+a validated proposal, and `/run` executes decisions — in the order of the stored plan, when there is one
+— until the model finishes or a limit stops it.
 That loop still lives inside one HTTP request: it cannot be streamed, cancelled mid-flight or resumed
 after a restart. Decisions are returned in that response but not stored as their own rows, so there is
-no decision history to replay or evaluate later. A plan and its case verdicts are stored, but the loop
-does not read the plan: it does not execute the cases in order, and a failed case does not trigger a
-re-plan. Nothing collects screenshots as case evidence yet. Navigating to a URL the *operator* supplies has a
+no decision history to replay or evaluate later. A plan and its case verdicts are stored and the loop
+works its cases in order, but a failed case does not trigger a re-plan and the loop does not evaluate
+as it goes. Nothing collects screenshots as case evidence yet. Navigating to a URL the *operator* supplies has a
 known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
 piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is

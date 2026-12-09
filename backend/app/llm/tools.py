@@ -4,7 +4,7 @@ Function calling is a security boundary, not a convenience. The model's argument
 are untrusted input: they are JSON produced by a remote service, and every field is
 checked here before anything reaches the browser. Concretely:
 
-* The model may only call one of four named tools. Anything else is refused.
+* The model may only call one of five named tools. Anything else is refused.
 * The model cannot set a timeout. Timeouts are server-owned (``_ActionBase``), so a
   model cannot extend its own deadline.
 * ``target`` and ``key`` go through the same Pydantic validators the HTTP API uses,
@@ -34,9 +34,11 @@ CLICK = "click"
 FILL = "fill"
 PRESS = "press"
 FINISH = "finish"
+# Not a browser action: it only tells the loop that the current planned case is done.
+NEXT_CASE = "next_case"
 
 ACTION_TOOLS = frozenset({CLICK, FILL, PRESS})
-TOOL_NAMES = ACTION_TOOLS | {FINISH}
+TOOL_NAMES = ACTION_TOOLS | {FINISH, NEXT_CASE}
 
 _TARGET_DESCRIPTION = (
     "Element to act on, as 'kind=value' with kind one of text, css, label or "
@@ -125,6 +127,27 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
+        "name": NEXT_CASE,
+        "strict": True,
+        "description": (
+            "Move on to the next case of the stored test plan. Use it when the "
+            "current case is verified, or when it cannot be exercised with these "
+            "tools. It does not end the run and it makes no verdict."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "reason": {
+                    "type": "string",
+                    "description": "Why this planned case is finished.",
+                },
+            },
+            "required": ["reason"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "type": "function",
         "name": FINISH,
         "strict": True,
         "description": (
@@ -178,6 +201,11 @@ def parse_tool_call(name: str, arguments: Any) -> AgentDecision:
         "(no reason given)"
     )
 
+    if name == NEXT_CASE:
+        # No arguments beyond the reason: which case is current is server state,
+        # never something the model chooses.
+        return AgentDecision(kind="next_case", reason=reason)
+
     if name == FINISH:
         status = arguments.get("status")
         if status not in ("completed", "failed"):
@@ -186,6 +214,7 @@ def parse_tool_call(name: str, arguments: Any) -> AgentDecision:
             )
         return AgentDecision(
             kind="finish",
+
             reason=reason,
             status=status,
             summary=_optional_text(arguments.get("summary"), MAX_SUMMARY_LENGTH),

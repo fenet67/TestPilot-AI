@@ -19,6 +19,7 @@ that as a command.
 """
 
 import json
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.schemas.observation import PageObservation
@@ -32,13 +33,30 @@ MAX_PAGE_FAILURES = 5
 MAX_EVIDENCE_STEPS = 15
 MAX_EVIDENCE_TEXT = 400
 
+
+@dataclass(frozen=True)
+class PlanFocus:
+    """The planned case the loop is working on, and what follows it.
+
+    A small value object rather than the whole plan: the prompt needs the current
+    case, its place in the order and the titles still to come. Case ids stay out of
+    the payload — the model does not refer to cases by id, the loop supplies the focus.
+    """
+
+    summary: str
+    case: PlannedCase
+    number: int
+    total: int
+    remaining: tuple[str, ...]
+
 SYSTEM_INSTRUCTIONS = """\
 You are TestPilot AI, an autonomous web-testing agent driving one real browser page.
 
 Your job: verify the user's objective against the page, one action at a time.
 
 Rules:
-- Call exactly one tool per turn. Use click, fill or press to act; use finish to stop.
+- Call exactly one tool per turn. Use click, fill or press to act; use next_case to
+  move on to the next planned case; use finish to stop the run.
 - Act only on elements listed in the page snapshot. Use the target grammar
   'kind=value' (text, css, label or placeholder). Do not invent selectors.
 - Fill only with placeholder test data. Never enter real credentials or personal data,
@@ -47,6 +65,11 @@ Rules:
   see the effect.
 - If an action fails, read the error and the new snapshot before retrying; do not
   repeat the same action more than twice.
+- If the payload has a plan, work its current case first: act until the case's
+  expected outcome is visible, then call next_case. Use next_case when the case is
+  verified, or when it cannot be exercised with these tools; it moves the plan on and
+  makes no verdict. When the payload shows no current case, work the objective and
+  finish as usual.
 - Call finish with status 'completed' only when the observed evidence verifies the
   objective, and with 'failed' when the evidence shows it is not met or cannot be
   tested with these tools. When the remaining budget is too small for another
@@ -61,6 +84,7 @@ def build_decision_input(
     session: SessionResponse,
     steps: list[SessionStepResponse],
     *,
+    focus: PlanFocus | None = None,
     now: datetime | None = None,
 ) -> str:
     """Assemble the user payload for one decision, as compact JSON."""
@@ -68,6 +92,7 @@ def build_decision_input(
     latest = _latest_observation(steps)
 
     payload = {
+        "plan": None if focus is None else _plan(focus),
         "objective": session.objective,
         "target_url": session.url,
         "limits": {
@@ -148,6 +173,23 @@ def build_evaluation_input(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _plan(focus: PlanFocus) -> dict[str, object]:
+    """The current planned case, out of the model's reach for ids and verdicts."""
+    case = focus.case
+    return {
+        "summary": focus.summary,
+        "case_number": focus.number,
+        "case_count": focus.total,
+        "current_case": {
+            "title": case.title,
+            "goal": case.goal,
+            "expected_outcome": case.expected_outcome,
+            "priority": case.priority,
+        },
+        "remaining_cases": list(focus.remaining),
+    }
+
+
 def _evidence_step(step: SessionStepResponse) -> dict[str, object]:
     """One step with enough page detail to judge a case, and no raw HTML."""
     observation = step.observation
@@ -164,6 +206,7 @@ def _evidence_step(step: SessionStepResponse) -> dict[str, object]:
         "action": step.action,
         "target": step.target,
         "error": step.error,
+        "case_id": None if step.case_id is None else str(step.case_id),
         "page": page,
     }
 

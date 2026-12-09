@@ -17,7 +17,7 @@ from uuid import UUID
 
 from app.core.exceptions import SessionNotRunningError, SessionStateError
 from app.llm.client import DecisionClient, OpenAIResponsesClient
-from app.llm.prompts import SYSTEM_INSTRUCTIONS, build_decision_input
+from app.llm.prompts import SYSTEM_INSTRUCTIONS, PlanFocus, build_decision_input
 from app.llm.tools import TOOLS, parse_tool_call
 from app.schemas.decisions import SessionDecisionResponse
 from app.schemas.session import SessionStatus
@@ -42,12 +42,18 @@ class PlannerService:
         # Injectable so tests can pin the clock the payload reports.
         self._now = now or (lambda: datetime.now(UTC))
 
-    async def decide(self, session_id: UUID) -> SessionDecisionResponse:
+    async def decide(
+        self, session_id: UUID, *, focus: PlanFocus | None = None
+    ) -> SessionDecisionResponse:
         """Return one validated decision for a running session.
 
         Refused with ``409`` when the session is not running: a decision without a
         live page has nothing to act on, and generating one would cost money for an
         answer that cannot be executed.
+
+        ``focus`` is the planned case to work on. The loop supplies it, so this service
+        stays a pure function of stored state and the standalone ``/decide`` endpoint
+        keeps asking the plan-free question.
         """
         session = self._sessions.get_session(session_id)
         if session.status != SessionStatus.RUNNING:
@@ -59,7 +65,7 @@ class PlannerService:
                 f"Session '{session_id}' has no page observation to plan from yet."
             )
 
-        content = build_decision_input(session, steps, now=self._now())
+        content = build_decision_input(session, steps, focus=focus, now=self._now())
         call = await self._client.choose_tool(
             instructions=SYSTEM_INSTRUCTIONS,
             content=content,
