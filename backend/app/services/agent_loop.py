@@ -21,6 +21,13 @@ order: the decision payload names the current case, and the model moves on with 
   the loop moves on without a model call, so one case that cannot be exercised cannot
   spend the whole step budget. A limit still ends the run exactly as before.
 
+Day 13 adds one correction. When a case spends its whole allowance, the plan did not fit
+that case, so the loop asks ``PlanService`` for a revised plan from the page as it is
+now, and works the new version's cases. Re-planning is bounded like everything else: at
+most ``MAX_REPLANS_PER_RUN`` times per call, and a case whose title a previous version
+already closed is not worked twice. The re-plan is a new stored version, so the report
+still says which plan each case belonged to.
+
 After the last case the loop continues on the objective alone, so the model still
 decides how the run ends — the plan guides the work, it does not decide the outcome.
 
@@ -75,6 +82,10 @@ RECOVERABLE_ACTION_ERRORS = (ActionFailedError, ActionTimeoutError)
 # of them.
 MAX_ACTIONS_PER_CASE = 6
 
+# How many times one call may ask for a revised plan. A re-plan is a model call and
+# rewrites the remaining cases, so it must not become a way around the run's budgets.
+MAX_REPLANS_PER_RUN = 1
+
 
 class AgentLoopService:
     """Runs one session's decision loop to a deterministic stop."""
@@ -110,16 +121,20 @@ class AgentLoopService:
     async def _run_locked(
         self, session_id: UUID, max_iterations: int
     ) -> AgentLoopResponse:
-        # Read the plan once, and only read it: a case verdict belongs to an
-        # evaluation, and a plan that changed mid-loop would make the report a lie.
+        # Read the plan once, and only read it here: a revision happens only through
+        # the bounded re-plan below, because a plan that changed unnoticed would make
+        # the report a lie.
         plan = self._plans.latest_plan(session_id)
         queue: list[PlannedCase] = list(plan.plan.test_cases) if plan else []
-        case_count = len(queue)
+        # Titles a previous plan version already closed, so a re-plan cannot make the
+        # loop repeat work it has done.
+        closed_titles: set[str] = set()
 
         decisions: list[AgentLoopIteration] = []
         closed: list[AgentLoopCase] = []
         iterations = 0
         case_actions = 0
+        replans = 0
 
         while True:
             # Checked before asking the model: a spent budget must not buy a
@@ -127,25 +142,45 @@ class AgentLoopService:
             budget = self._runs.budget(session_id)
             if budget.steps_exhausted:
                 return await self._stop(
-                    session_id, plan, decisions, closed, iterations, "step_budget"
+                    session_id, plan, decisions, closed, iterations, replans, "step_budget"
                 )
             if budget.deadline_exceeded:
                 return await self._stop(
-                    session_id, plan, decisions, closed, iterations, "duration_budget"
+                    session_id,
+                    plan,
+                    decisions,
+                    closed,
+                    iterations,
+                    replans,
+                    "duration_budget",
                 )
             if iterations >= max_iterations:
                 return await self._stop(
-                    session_id, plan, decisions, closed, iterations, "max_iterations"
+                    session_id,
+                    plan,
+                    decisions,
+                    closed,
+                    iterations,
+                    replans,
+                    "max_iterations",
                 )
 
             if queue and case_actions >= MAX_ACTIONS_PER_CASE:
                 # No model call: the allowance is a deterministic bound, so it must
                 # not depend on the model agreeing to move on.
-                closed.append(_case_summary(queue.pop(0), case_actions, "step_cap"))
+                case = queue.pop(0)
+                closed.append(_case_summary(case, case_actions, "step_cap", plan))
+                closed_titles.add(_title_key(case.title))
                 case_actions = 0
+                if plan is not None and replans < MAX_REPLANS_PER_RUN:
+                    # The case did not fit the plan, so the plan is the thing to
+                    # revise — from the page as the run left it, not from scratch.
+                    plan = await self._plans.plan(session_id)
+                    queue = _remaining(plan, closed_titles)
+                    replans += 1
                 continue
 
-            focus = _focus(plan, queue, case_count) if queue else None
+            focus = _focus(plan, queue) if queue else None
             iteration = iterations + 1
             response = await self._planner.decide(session_id, focus=focus)
             decision = response.decision
@@ -156,7 +191,9 @@ class AgentLoopService:
                     raise InvalidModelDecisionError(
                         "The model asked for the next case when no case was in focus."
                     )
-                closed.append(_case_summary(queue.pop(0), case_actions, "model"))
+                case = queue.pop(0)
+                closed.append(_case_summary(case, case_actions, "model", plan))
+                closed_titles.add(_title_key(case.title))
                 case_actions = 0
                 decisions.append(
                     AgentLoopIteration(iteration=iteration, decision=decision)
@@ -179,6 +216,7 @@ class AgentLoopService:
                     iterations=iterations,
                     stop_reason="finished",
                     plan_version=None if plan is None else plan.version,
+                    replans=replans,
                     cases=closed,
                     decisions=decisions,
                 )
@@ -210,6 +248,7 @@ class AgentLoopService:
         decisions: list[AgentLoopIteration],
         cases: list[AgentLoopCase],
         iterations: int,
+        replans: int,
         reason: StopReason,
     ) -> AgentLoopResponse:
         """Close a run a limit ended, without pretending to have a verdict."""
@@ -219,6 +258,7 @@ class AgentLoopService:
             iterations=iterations,
             stop_reason=reason,
             plan_version=None if plan is None else plan.version,
+            replans=replans,
             cases=cases,
             decisions=decisions,
         )
@@ -228,27 +268,46 @@ class AgentLoopService:
         return steps[-1] if steps else None
 
 
-def _focus(
-    plan: SessionPlanResponse, queue: list[PlannedCase], case_count: int
-) -> PlanFocus:
+def _focus(plan: SessionPlanResponse, queue: list[PlannedCase]) -> PlanFocus:
     """The case in front of the queue, in the shape the prompt needs."""
     case = queue[0]
     return PlanFocus(
         summary=plan.plan.summary,
         case=case,
         number=case.position + 1,
-        total=case_count,
+        total=len(plan.plan.test_cases),
         remaining=tuple(item.title for item in queue[1:]),
     )
 
 
-def _case_summary(case: PlannedCase, steps: int, closed_by: str) -> AgentLoopCase:
+def _remaining(
+    plan: SessionPlanResponse, closed_titles: set[str]
+) -> list[PlannedCase]:
+    """The new plan's cases that no earlier version already closed."""
+    return [
+        case
+        for case in plan.plan.test_cases
+        if _title_key(case.title) not in closed_titles
+    ]
+
+
+def _title_key(title: str) -> str:
+    """Compare case titles loosely: case and extra spacing are not a new case."""
+    return " ".join(title.lower().split())
+
+
+def _case_summary(
+    case: PlannedCase, steps: int, closed_by: str, plan: SessionPlanResponse | None
+) -> AgentLoopCase:
     return AgentLoopCase(
         case_id=case.case_id,
         position=case.position,
         title=case.title,
         steps=steps,
         closed_by=closed_by,  # type: ignore[arg-type]  # two literal values only
+        # A case is only ever in a plan, so this is None only for a plan-less run,
+        # where no case can be closed in the first place.
+        plan_version=0 if plan is None else plan.version,
     )
 
 

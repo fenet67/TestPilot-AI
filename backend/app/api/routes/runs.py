@@ -171,9 +171,11 @@ async def evaluate_plan(
     summary="Run the agent loop",
     description=(
         "Drives the session until the model calls finish or a limit stops it: one "
-        "decision, one performed step, repeat. Each action still passes the run "
-        "service's state and budget checks. A limit ends the session as "
-        "'cancelled'; a model failure leaves it 'running' so the loop can be retried."
+        "decision, one performed step, repeat, following the stored plan's cases. "
+        "A case that spends its allowance triggers one revised plan version. Each "
+        "action still passes the run service's state and budget checks. A limit ends "
+        "the session as 'cancelled'; a model failure leaves it 'running' so the loop "
+        "can be retried."
     ),
     responses={
         **BUDGET_RESPONSES,

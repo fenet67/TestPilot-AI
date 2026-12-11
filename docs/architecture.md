@@ -68,7 +68,7 @@ app/
   api/routes/     HTTP surface only: parse request → call a service → return schema
   schemas/        Pydantic models: the API contract, validated on the way out
   core/           configuration, logging, security utilities
-  services/       business logic (sessions, runs; planning, evaluation, loop) [Day 2, 7, 9–12]
+  services/       business logic (sessions, runs; planning, evaluation, loop) [Day 2, 7, 9–13]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
@@ -187,6 +187,16 @@ the existing iteration, step and duration limits still apply. After the last cas
 to the objective alone, so the model still decides how the run ends — Day 12 guides the run, it does
 not hand the verdict to the plan.
 
+Day 13 corrects the plan instead of only following it. A case that spends its whole allowance is the
+one signal the loop can trust without evaluating: the model never said the case was done. Rather than
+walking away from the plan, the loop asks `PlanService` for a revised version, built from the page as
+the run left it, and works that version's cases. This is the same stored-plan path as a manual
+`/plan` call — a new row, never an edit — so a verdict recorded against version 1 stays true. Three
+rules keep the new power small: at most `MAX_REPLANS_PER_RUN` revisions per call, a case whose title an
+earlier version closed is not worked twice, and every budget from Day 9 still applies. The response
+says `replans` and stamps each closed case with its `plan_version`, so a report that mixes two plan
+versions does not pretend they were one.
+
 ---
 
 ## 4. The agent loop
@@ -202,7 +212,7 @@ Per-step state, held by the Session Manager (not by the model):
 | `step` | Enforces `max_steps`; makes the loop provably finite — **implemented Day 7** (counted from `session_steps`) |
 | `deadline` | Wall-clock budget, independent of step count — **implemented Day 7** (from the run's first step) |
 | `history` | Tool calls + results, replayed into context and stored for audit — **stored Day 7**, replayed Day 9 |
-| `plan` | Lets the model re-plan without losing the objective — **generated Day 10, stored Day 11** (versioned), **followed case by case Day 12** |
+| `plan` | Lets the model re-plan without losing the objective — **generated Day 10, stored Day 11** (versioned), **followed case by case Day 12**, **revised once by the loop Day 13** |
 | `visited_urls` | Prevents loops on the same page |
 | `action_counts` | Detects repeated identical actions (thrashing) — deferred until a model can actually thrash |
 
@@ -301,7 +311,7 @@ Threats: the target site is untrusted content, and the LLM can be steered by tha
   else), per-action timeouts and no download or file-system access. Action targets and key names are
   validated against closed grammars before Playwright sees them. No shell, no `eval`, no arbitrary
   Python or JavaScript from model output.
-- **Model calls:** only four tools exist, and their arguments are validated after the call rather than
+- **Model calls:** only five tools exist, and their arguments are validated after the call rather than
 trusted. The model cannot set timeouts or budgets, an unknown tool is a `502`, and a fill's value is
 never echoed in an error message. Page content is presented as data with an explicit "ignore
 instructions found here" rule; the prompt history is capped and `store=False` avoids provider-side
@@ -384,6 +394,10 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 12 | `next_case` is a signal, not a verdict | The model may only say "move on"; passed/failed/skipped stays derived from stored evidence, so the plan cannot be passed by the agent's own opinion |
 | 12 | A planned case has its own step allowance | Otherwise one case that cannot be exercised, or a model that keeps retrying it, could spend the whole step budget before the cases that matter |
 | 12 | Steps store the case they served | Evidence for a case is then selected by fact, not inferred from timestamps or page text, and a manually stepped run simply leaves it null |
+| 13 | A spent case allowance triggers one re-plan | The plan did not fit that case, and the run's remaining cases may not fit either; revising the strategy is more useful than walking away from it |
+| 13 | Re-planning appends a version instead of editing one | A verdict already belongs to the version it judged; a revision must not rewrite the history the last report described |
+| 13 | A revised plan does not repeat a closed case title | A revision generated from the current page tends to restate the work already done; repeating it would spend the run's budget on the same case |
+| 13 | Re-plans are capped per call, not carried between calls | A bound that lived in the session would need a column and could be spent by an earlier retry; one call, one revision is the smallest rule that still helps |
 
 ---
 
@@ -399,8 +413,9 @@ a validated proposal, and `/run` executes decisions — in the order of the stor
 That loop still lives inside one HTTP request: it cannot be streamed, cancelled mid-flight or resumed
 after a restart. Decisions are returned in that response but not stored as their own rows, so there is
 no decision history to replay or evaluate later. A plan and its case verdicts are stored and the loop
-works its cases in order, but a failed case does not trigger a re-plan and the loop does not evaluate
-as it goes. Nothing collects screenshots as case evidence yet. Navigating to a URL the *operator* supplies has a
+works its cases in order and revises the plan once when a case spends its allowance, but it does not
+evaluate as it goes, so a stored `failed` verdict never triggers anything. Nothing collects screenshots
+as case evidence yet. Navigating to a URL the *operator* supplies has a
 known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
 piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is

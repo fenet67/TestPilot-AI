@@ -8,13 +8,14 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 12 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 13 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
-and executes those decisions until the model finishes or a limit stops it, and a structured plan that
-is stored and judged case by case against the steps the run recorded. Nothing below is claimed to work
-until it is implemented, tested and recorded in the daily report.
+and executes those decisions until the model finishes or a limit stops it, a structured plan that is
+stored and judged case by case against the steps the run recorded, and a bounded re-plan when a case
+cannot be finished within its allowance. Nothing below is claimed to work until it is implemented,
+tested and recorded in the daily report.
 
 ---
 
@@ -91,7 +92,8 @@ TestPilot-AI/
 │   │   └── versions/
 │   │       ├── 0001_create_testing_sessions.py
 │   │       ├── 0002_create_session_steps.py
-│   │       └── 0003_create_session_plans.py
+│   │       ├── 0003_create_session_plans.py
+│   │       └── 0004_add_step_case_id.py
 │   ├── alembic.ini
 │   ├── tests/
 │   │   ├── conftest.py
@@ -151,7 +153,7 @@ drives, rather than in a package of its own.
 | POST | `/api/v1/sessions/{id}/plan` | Ask the model for a schema-validated test plan and store it as a new version |
 | GET | `/api/v1/sessions/{id}/plan` | Read the latest stored plan and its case verdicts |
 | POST | `/api/v1/sessions/{id}/plan/evaluate` | Judge every case from the recorded steps; stores passed/failed/skipped |
-| POST | `/api/v1/sessions/{id}/run` | Run the agent loop, working the stored plan's cases in order; closes the session when it stops |
+| POST | `/api/v1/sessions/{id}/run` | Run the agent loop, working the stored plan's cases in order and re-planning once when a case cannot be finished; closes the session when it stops |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
 `alembic upgrade head` before starting the API). Error bodies use FastAPI's standard
@@ -401,6 +403,25 @@ After the last case the loop continues on the objective alone, so the model stil
 ends. `next_case` with no case in focus is a `502` (a bad model answer) and leaves the session
 `running`. A session that was never planned runs exactly as it did on Day 9.
 
+### Re-planning a case that did not fit (Day 13)
+
+A case that spends its whole `MAX_ACTIONS_PER_CASE` allowance is the loop's own signal that the plan
+did not fit that case: the model never said "done". Instead of moving on with no plan for the rest of
+the work, the loop asks the plan service for a revised plan, built from the page as the run left it,
+and continues with the new version's cases.
+
+Re-planning is bounded and stays inside the existing rules:
+
+- at most `MAX_REPLANS_PER_RUN` (1) revision per `/run` call, so it cannot become another loop;
+- the re-plan is a new stored version, exactly like a manual `/plan` call, so no verdict is
+  rewritten;
+- a case whose title a previous version already closed is not worked twice;
+- `max_iterations`, `max_steps` and the duration budget still stop the run as before, and a failed
+  re-plan call is a `502`/`503` that leaves the session `running`.
+
+The response now carries `replans` (how many revisions the call made) and a `plan_version` on every
+closed case, so one response can honestly report cases from more than one plan version.
+
 ---
 
 ## Test plans and results (Days 10–11)
@@ -461,8 +482,9 @@ The loop reads the latest stored plan and works its cases in order (see the agen
 the model moves from one case to the next with the `next_case` tool, and every step records the case it
 served. A case that cannot be exercised is still evidence: it ends as `skipped` when evaluated.
 
-Not done yet: a failed case does not trigger a re-plan, and the loop does not evaluate as it goes —
-`/plan/evaluate` remains a separate call after the evidence exists.
+Not done yet: the loop re-plans when a case spends its allowance, not from a stored `failed` verdict,
+and it still does not evaluate as it goes — `/plan/evaluate` remains a separate call after the evidence
+exists. A case closed by the step cap is therefore reported as unfinished, not as failed.
 
 ---
 
