@@ -16,6 +16,7 @@ from fastapi import APIRouter, Body, Depends, status
 
 from app.schemas.actions import BrowserAction
 from app.schemas.decisions import SessionDecisionResponse
+from app.schemas.failures import SessionFailuresResponse
 from app.schemas.loop import (
     DEFAULT_MAX_ITERATIONS,
     AgentLoopRequest,
@@ -25,6 +26,7 @@ from app.schemas.plans import SessionPlanResponse
 from app.schemas.session import SessionResponse
 from app.schemas.steps import SessionFinish, SessionRunResponse, SessionStepResponse
 from app.services.agent_loop import AgentLoopService, get_agent_loop
+from app.services.failures import FailureService, get_failure_service
 from app.services.planner import PlannerService, get_planner
 from app.services.planning import PlanService, get_plan_service
 from app.services.runs import SessionRunService, get_run_service
@@ -35,6 +37,7 @@ RunServiceDep = Annotated[SessionRunService, Depends(get_run_service)]
 PlannerDep = Annotated[PlannerService, Depends(get_planner)]
 AgentLoopDep = Annotated[AgentLoopService, Depends(get_agent_loop)]
 PlanDep = Annotated[PlanService, Depends(get_plan_service)]
+FailureDep = Annotated[FailureService, Depends(get_failure_service)]
 
 BUDGET_RESPONSES: dict[int | str, dict[str, str]] = {
     409: {"description": "Session is not running, or its step/duration budget is spent"}
@@ -163,6 +166,29 @@ async def evaluate_plan(
     session_id: UUID, service: PlanDep
 ) -> SessionPlanResponse:
     return await service.evaluate(session_id)
+
+
+@router.post(
+    "/{session_id}/plan/failures",
+    response_model=SessionFailuresResponse,
+    summary="Explain why the plan's failed cases failed",
+    description=(
+        "Reads the latest plan's failed cases and the stored steps behind them. "
+        "Each cycle is classified by code as an application bug, a wrong test "
+        "assumption or an automation error, and the model writes a short explanation "
+        "about the cited evidence. Nothing is executed and the page is not touched."
+    ),
+    responses={
+        404: {"description": "The session has no stored plan"},
+        409: {"description": "The plan has no failed case to analyse"},
+        502: {"description": "The model failed, or returned an invalid analysis"},
+        503: {"description": "No model API key is configured"},
+    },
+)
+async def analyze_failures(
+    session_id: UUID, service: FailureDep
+) -> SessionFailuresResponse:
+    return await service.analyze(session_id)
 
 
 @router.post(

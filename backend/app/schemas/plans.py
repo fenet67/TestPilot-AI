@@ -23,6 +23,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.failures import FailureClass
+
 MAX_PLAN_CASES = 7
 MAX_SUMMARY_LENGTH = 600
 MAX_TITLE_LENGTH = 120
@@ -113,6 +115,11 @@ class PlannedCase(TestCase):
     )
     note: str | None = Field(default=None, max_length=MAX_NOTE_LENGTH)
     evaluated_at: datetime | None = None
+    # Day 14: present once a failed case has been analysed. ``None`` means the case
+    # was not failed, or has not been analysed yet.
+    failure_class: FailureClass | None = None
+    failure_explanation: str | None = None
+    failure_analyzed_at: datetime | None = None
 
 
 class PlanDetail(BaseModel):

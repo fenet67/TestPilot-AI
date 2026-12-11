@@ -8,14 +8,15 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 13 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 14 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
 and executes those decisions until the model finishes or a limit stops it, a structured plan that is
-stored and judged case by case against the steps the run recorded, and a bounded re-plan when a case
-cannot be finished within its allowance. Nothing below is claimed to work until it is implemented,
-tested and recorded in the daily report.
+stored and judged case by case against the steps the run recorded, a bounded re-plan when a case
+cannot be finished within its allowance, and a failure analysis that classifies each failed case from
+its stored evidence while the model explains it. Nothing below is claimed to work until it is
+implemented, tested and recorded in the daily report.
 
 ---
 
@@ -27,7 +28,7 @@ tested and recorded in the daily report.
 | Backend | Python 3.13, FastAPI, Pydantic v2, pydantic-settings | Day 1 |
 | Browser automation | Playwright (Chromium) | Day 3 |
 | Database | PostgreSQL + SQLAlchemy + Alembic | Day 6 |
-| AI | OpenAI Responses API, function calling, Structured Outputs | Day 8–12 |
+| AI | OpenAI Responses API, function calling, Structured Outputs | Day 8–14 |
 | Jobs | Redis + Celery | Day 20 (if needed) |
 | Deployment | Docker Compose | Day 20 |
 
@@ -65,6 +66,7 @@ TestPilot-AI/
 │   │   ├── llm/
 │   │   │   ├── client.py        # Responses API client + the DecisionClient/StructuredClient seams
 │   │   │   ├── evaluations.py   # case-verdict schema, instructions and parser
+│   │   │   ├── failures.py      # failure-explanation schema, instructions and parser
 │   │   │   ├── plans.py         # test-plan JSON Schema, instructions and parser
 │   │   │   ├── prompts.py       # system instructions + bounded decision, plan and evidence payloads
 │   │   │   └── tools.py         # the four-tool contract + argument validation
@@ -75,6 +77,7 @@ TestPilot-AI/
 │   │   ├── schemas/
 │   │   │   ├── actions.py       # the three validated browser actions
 │   │   │   ├── decisions.py     # one model proposal: action or finish
+│   │   │   ├── failures.py      # failure class and analysis response
 │   │   │   ├── health.py        # API contract for health
 │   │   │   ├── loop.py          # agent-loop request, iterations and stop reason
 │   │   │   ├── observation.py   # what the browser reported for one page
@@ -83,6 +86,7 @@ TestPilot-AI/
 │   │   │   └── steps.py         # API contract for steps and run results
 │   │   └── services/
 │   │       ├── agent_loop.py    # decide → perform → repeat, with deterministic stops
+│   │       ├── failures.py      # classify failed cases, explain them from evidence
 │   │       ├── planner.py       # prompt + model call + validated decision
 │   │       ├── planning.py      # stored test plans and evidence-based case verdicts
 │   │       ├── runs.py          # live page per session: start, step, budgets, finish
@@ -93,7 +97,8 @@ TestPilot-AI/
 │   │       ├── 0001_create_testing_sessions.py
 │   │       ├── 0002_create_session_steps.py
 │   │       ├── 0003_create_session_plans.py
-│   │       └── 0004_add_step_case_id.py
+│   │       ├── 0004_add_step_case_id.py
+│   │       └── 0005_add_case_failure_analysis.py
 │   ├── alembic.ini
 │   ├── tests/
 │   │   ├── conftest.py
@@ -101,6 +106,7 @@ TestPilot-AI/
 │   │   ├── test_browser_actions.py
 │   │   ├── test_browser_engine.py
 │   │   ├── test_agent_loop.py
+│   │   ├── test_failures.py
 │   │   ├── test_plan_loop.py
 │   │   ├── test_health.py
 │   │   ├── test_planning.py
@@ -153,6 +159,7 @@ drives, rather than in a package of its own.
 | POST | `/api/v1/sessions/{id}/plan` | Ask the model for a schema-validated test plan and store it as a new version |
 | GET | `/api/v1/sessions/{id}/plan` | Read the latest stored plan and its case verdicts |
 | POST | `/api/v1/sessions/{id}/plan/evaluate` | Judge every case from the recorded steps; stores passed/failed/skipped |
+| POST | `/api/v1/sessions/{id}/plan/failures` | Classify each failed case and store a model-written explanation |
 | POST | `/api/v1/sessions/{id}/run` | Run the agent loop, working the stored plan's cases in order and re-planning once when a case cannot be finished; closes the session when it stops |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
@@ -167,6 +174,8 @@ and leaves the session `running` so the loop can be retried. `/plan` follows `/d
 session that is not running, `502` for a model failure or a plan that fails validation, `503` without
 a key. `GET /plan` is a `404` before the session has been planned, and `/plan/evaluate` is a `404`
 without a stored plan, a `409` when no step has been performed yet, and `502`/`503` like `/plan`.
+`/plan/failures` is a `404` without a stored plan, a `409` when the plan has no failed case, and
+`502`/`503` like the other model calls.
 
 ---
 
@@ -424,6 +433,29 @@ closed case, so one response can honestly report cases from more than one plan v
 
 ---
 
+## Failure analysis (Day 14)
+
+A `failed` verdict says a case was not met; it does not say whose problem that is. `POST
+/sessions/{id}/plan/failures` reads the latest plan's failed cases and the stored steps behind them,
+then answers in two parts:
+
+- **The class is computed by code.** Three rules, applied in order, over the steps the case served and
+the steps its verdict cited: a step with a recorded `error` is `automation_error`; otherwise a 5xx
+document, a failed request (4xx/5xx or a network failure) or a console error is `application_bug`;
+otherwise the page simply did not show the expected outcome, which is `test_assumption`. The same
+evidence always gives the same class, and the model cannot change it.
+- **The explanation is written by the model.** It receives the failed cases, their class as a decided
+fact and the steps that support them, and answers with one bounded explanation per case using
+Structured Outputs. A duplicate, missing or unknown case is a `502` and stores nothing.
+
+The analysis is stored on the case row, so `GET /plan` shows `failure_class`, `failure_explanation`
+and `failure_analyzed_at` beside the verdict. A new evaluation clears them: an explanation of a
+verdict that no longer exists would be misleading. Analysis, like evaluation, works on a finished
+session because it reads stored evidence and never touches the page. Only `application_bug` can become
+a bug report later; the other two are the test's own problem, not the site's.
+
+---
+
 ## Test plans and results (Days 10–11)
 
 `POST /sessions/{id}/plan` asks the model for the strategy the run should follow: a summary and 1–7
@@ -484,7 +516,9 @@ served. A case that cannot be exercised is still evidence: it ends as `skipped` 
 
 Not done yet: the loop re-plans when a case spends its allowance, not from a stored `failed` verdict,
 and it still does not evaluate as it goes — `/plan/evaluate` remains a separate call after the evidence
-exists. A case closed by the step cap is therefore reported as unfinished, not as failed.
+exists. A case closed by the step cap is therefore reported as unfinished, not as failed. Failure
+analysis is also a separate call: `/run` neither evaluates nor classifies, so the dashboard must ask
+for both once the evidence exists.
 
 ---
 

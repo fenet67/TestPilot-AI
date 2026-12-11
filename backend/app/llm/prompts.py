@@ -21,9 +21,11 @@ that as a command.
 import json
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from uuid import UUID
 
+from app.schemas.failures import FailureClass
 from app.schemas.observation import PageObservation
-from app.schemas.plans import PlannedCase
+from app.schemas.plans import PlannedCase, SessionPlanResponse
 from app.schemas.session import SessionResponse
 from app.schemas.steps import SessionStepResponse
 
@@ -32,6 +34,8 @@ MAX_PAGE_ERRORS = 5
 MAX_PAGE_FAILURES = 5
 MAX_EVIDENCE_STEPS = 15
 MAX_EVIDENCE_TEXT = 400
+# One failed case is explained from a few steps, not from its whole history.
+MAX_FAILURE_STEPS = 6
 
 
 @dataclass(frozen=True)
@@ -169,6 +173,43 @@ def build_evaluation_input(
             for case in cases
         ],
         "steps": [_evidence_step(step) for step in steps],
+    }
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def build_failure_input(
+    session: SessionResponse,
+    plan: SessionPlanResponse,
+    failures: list[PlannedCase],
+    classes: dict[UUID, FailureClass],
+    steps_by_case: dict[UUID, list[SessionStepResponse]],
+) -> str:
+    """Assemble the user payload for explaining failed cases.
+
+    Only the failed cases and the steps that support them are sent, so the request
+    stays small however many cases passed. The class is included as a decided fact:
+    the model explains it, it does not choose it.
+    """
+    payload = {
+        "objective": session.objective,
+        "target_url": session.url,
+        "plan_version": plan.version,
+        "plan_summary": plan.plan.summary,
+        "failures": [
+            {
+                "case_id": str(case.case_id),
+                "title": case.title,
+                "goal": case.goal,
+                "expected_outcome": case.expected_outcome,
+                "priority": case.priority,
+                "classification": classes[case.case_id].value,
+                "steps": [
+                    _evidence_step(step)
+                    for step in steps_by_case.get(case.case_id, [])[:MAX_FAILURE_STEPS]
+                ],
+            }
+            for case in failures
+        ],
     }
     return json.dumps(payload, ensure_ascii=False)
 

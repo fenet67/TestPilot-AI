@@ -211,6 +211,12 @@ class PlanService:
                 row.evidence_step_indexes = list(verdict.evidence_step_indexes)
                 row.note = verdict.note
                 row.evaluated_at = now
+                # A new verdict makes an old failure analysis stale: it explained a
+                # verdict that no longer exists.
+                row.failure_class = None
+                row.failure_explanation = None
+                row.failure_analyzed_at = None
+                row.failure_analysis_model = None
             plan_row = db.get(SessionPlan, plan_id)
             if plan_row is not None:
                 plan_row.evaluated_by_model = self._client.model
@@ -277,6 +283,11 @@ def _to_case(row: SessionTestCase) -> PlannedCase:
         evidence_step_indexes=list(row.evidence_step_indexes or []),
         note=row.note,
         evaluated_at=None if row.evaluated_at is None else _as_utc(row.evaluated_at),
+        failure_class=row.failure_class,
+        failure_explanation=row.failure_explanation,
+        failure_analyzed_at=(
+            None if row.failure_analyzed_at is None else _as_utc(row.failure_analyzed_at)
+        ),
     )
 
 

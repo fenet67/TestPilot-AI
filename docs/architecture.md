@@ -68,7 +68,8 @@ app/
   api/routes/     HTTP surface only: parse request → call a service → return schema
   schemas/        Pydantic models: the API contract, validated on the way out
   core/           configuration, logging, security utilities
-  services/       business logic (sessions, runs; planning, evaluation, loop) [Day 2, 7, 9–13]
+  services/       business logic (sessions, runs; planning, evaluation, loop,
+                  failure analysis)                                    [Day 2, 7, 9–14]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
@@ -187,6 +188,16 @@ the existing iteration, step and duration limits still apply. After the last cas
 to the objective alone, so the model still decides how the run ends — Day 12 guides the run, it does
 not hand the verdict to the plan.
 
+Day 14 explains a failure without letting the model decide what it is. `POST /plan/failures` reads the
+latest plan's failed cases and the steps behind them. A pure function in `services/failures.py`
+classifies each case in precedence order: a step with a recorded error is `automation_error`; otherwise
+a 5xx document, a failed request or a console error is `application_bug`; otherwise it is
+`test_assumption`. The model is then asked only for prose, in a schema with no field for a class or a
+verdict, and its answer must explain every failed case exactly once. The class and the explanation are
+stored on the case row and cleared when a new evaluation replaces the verdict they described. This is
+the architecture's "evidence over opinion" rule in practice: the model explains a result, the code
+decides what kind of result it is.
+
 Day 13 corrects the plan instead of only following it. A case that spends its whole allowance is the
 one signal the loop can trust without evaluating: the model never said the case was done. Rather than
 walking away from the plan, the loop asks `PlanService` for a revised version, built from the page as
@@ -248,7 +259,8 @@ Failures are classified into three buckets, because they have different owners:
 | `test_assumption` | The test expected something the site never claimed | Test assumed a specific button label |
 | `automation_error` | The tooling failed | Navigation timeout, selector no longer attached |
 
-Only the first class becomes a bug report.
+Only the first class becomes a bug report. Day 14 implements the classification as three fixed rules
+over stored evidence (see section 3); the model explains a class, it never chooses one.
 
 ---
 
@@ -398,6 +410,9 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 13 | Re-planning appends a version instead of editing one | A verdict already belongs to the version it judged; a revision must not rewrite the history the last report described |
 | 13 | A revised plan does not repeat a closed case title | A revision generated from the current page tends to restate the work already done; repeating it would spend the run's budget on the same case |
 | 13 | Re-plans are capped per call, not carried between calls | A bound that lived in the session would need a column and could be spent by an earlier retry; one call, one revision is the smallest rule that still helps |
+| 14 | The failure class is computed, not generated | Three fixed rules over stored steps give the same class for the same evidence; a model asked to classify could drift between runs and could be steered by page text |
+| 14 | The model receives the class as a fact and returns only an explanation | Explaining evidence is a language task; naming the owner of a failure is a policy decision, so the two are separated |
+| 14 | A new verdict clears the stored failure analysis | The explanation describes a verdict; once that verdict is replaced, keeping the old text would misreport the case |
 
 ---
 
@@ -414,8 +429,10 @@ That loop still lives inside one HTTP request: it cannot be streamed, cancelled 
 after a restart. Decisions are returned in that response but not stored as their own rows, so there is
 no decision history to replay or evaluate later. A plan and its case verdicts are stored and the loop
 works its cases in order and revises the plan once when a case spends its allowance, but it does not
-evaluate as it goes, so a stored `failed` verdict never triggers anything. Nothing collects screenshots
-as case evidence yet. Navigating to a URL the *operator* supplies has a
+evaluate as it goes, so a stored `failed` verdict never triggers anything. Failed cases can be
+classified and explained on request, but nothing runs that analysis automatically after a run, and
+nothing yet turns an `application_bug` into a bug report. Nothing collects screenshots as case evidence
+yet. Navigating to a URL the *operator* supplies has a
 known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
 piece. Because runs hold an open page, a crashed worker leaves a session stuck in `running` until it is

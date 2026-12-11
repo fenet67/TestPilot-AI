@@ -6,8 +6,9 @@ for a plan once, drives the run, then asks for the same plan with verdicts attac
 
 Two tables, not one JSON column:
 
-* a *case* is a first-class thing — it is evaluated, cited by step index and later
-  reported on, so its fields and status are queried, not just read whole;
+* a *case* is a first-class thing — it is evaluated, cited by step index, analysed
+  when it fails and later reported on, so its fields and status are queried, not just
+  read whole;
 * a plan is versioned. Re-planning a session appends version *n + 1* instead of
   overwriting version *n*, so a verdict always belongs to the plan it was derived
   from. ``(session_id, version)`` and ``(plan_id, position)`` are unique, which makes
@@ -37,6 +38,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
+from app.schemas.failures import FailureClass
 from app.schemas.plans import PlanCaseStatus
 
 
@@ -98,6 +100,26 @@ class SessionTestCase(Base):
     note: Mapped[str | None] = mapped_column(String(500), nullable=True)
     evaluated_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
+    )
+    # Day 14: why the case failed. The class is computed from the steps; the
+    # explanation is written by the model. Both are cleared when a new verdict makes
+    # the old analysis stale.
+    failure_class: Mapped[FailureClass | None] = mapped_column(
+        Enum(
+            FailureClass,
+            name="failure_class",
+            native_enum=False,
+            length=20,
+            values_callable=lambda enum: [member.value for member in enum],
+        ),
+        nullable=True,
+    )
+    failure_explanation: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    failure_analyzed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    failure_analysis_model: Mapped[str | None] = mapped_column(
+        String(100), nullable=True
     )
 
     def __repr__(self) -> str:
