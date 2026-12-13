@@ -10,6 +10,8 @@ reachable by choosing the observation a fake page returns.
 import contextlib
 import json
 from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,7 +27,13 @@ from app.llm.plans import PLAN_SCHEMA_NAME
 from app.main import app
 from app.schemas.actions import ActionResult
 from app.schemas.observation import ConsoleEntry, DomSnapshot, FailedRequest, PageObservation
-from app.services.failures import FailureService, get_failure_service
+from app.schemas.plans import PlannedCase
+from app.schemas.steps import SessionStepResponse
+from app.services.failures import (
+    FailureService,
+    _evidence_for,
+    get_failure_service,
+)
 from app.services.planning import PlanService, get_plan_service
 from app.services.runs import SessionRunService, get_run_service
 from app.services.sessions import SessionService, get_session_service
@@ -406,6 +414,62 @@ def test_a_new_verdict_clears_the_old_failure_analysis(make_failure_client) -> N
     assert case["status"] == "passed"
     assert case["failure_class"] is None
     assert case["failure_explanation"] is None
+
+
+def _stored_step(index: int, *, case_id: UUID | None = None) -> SessionStepResponse:
+    """One stored step, stamped with the case it served when a test sets one."""
+    return SessionStepResponse(
+        index=index,
+        action="click",
+        target="text=Search",
+        duration_ms=5,
+        observation=_observation(),
+        case_id=case_id,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+def test_the_cap_keeps_every_cited_step_and_fills_the_rest_from_served() -> None:
+    case = PlannedCase(
+        case_id=uuid4(),
+        position=0,
+        title="Search returns matches",
+        goal="Search the catalogue for a known product.",
+        expected_outcome="The results list shows the matching product.",
+        priority="high",
+        status="failed",
+        evidence_step_indexes=[8],
+    )
+    served = [_stored_step(index, case_id=case.case_id) for index in range(1, 7)]
+
+    evidence = _evidence_for(case, [*served, _stored_step(8)])
+
+    # The cited step is above the cap's sixth slot, so it must be kept first; the
+    # remaining slots go to the steps the case served, in step order.
+    assert [step.index for step in evidence] == [1, 2, 3, 4, 5, 8]
+
+
+def test_a_citation_above_the_sixth_step_reaches_the_model(make_failure_client) -> None:
+    cited = (1, 2, 3, 4, 5, 6, 7, 8)
+    client, models = make_failure_client(
+        citations=cited,
+        console_errors=(ConsoleEntry(source="console", text="Unhandled failure"),),
+    )
+    session_id = _started(client)
+    assert client.post(f"{SESSIONS_URL}/{session_id}/plan").status_code == 200
+    for _ in range(len(cited)):
+        client.post(
+            f"{SESSIONS_URL}/{session_id}/steps",
+            json={"type": "click", "target": "text=Search"},
+        )
+    assert client.post(f"{SESSIONS_URL}/{session_id}/plan/evaluate").status_code == 200
+
+    body = _failures(client, session_id).json()
+
+    assert body["failures"][0]["evidence_step_indexes"] == list(cited)
+    payload = json.loads(models.requests[-1]["content"])
+    steps = payload["failures"][0]["steps"]
+    assert [step["step"] for step in steps] == list(cited)
 
 
 def test_the_failure_schema_is_strict_and_closed() -> None:

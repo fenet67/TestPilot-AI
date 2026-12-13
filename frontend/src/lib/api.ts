@@ -33,6 +33,79 @@ export type Session = {
   updated_at: string
 }
 
+export type PlanCaseStatus = 'pending' | 'passed' | 'failed' | 'skipped'
+export type PlanStatus = 'pending' | 'partial' | 'passed' | 'failed'
+export type FailureClass = 'application_bug' | 'test_assumption' | 'automation_error'
+export type CasePriority = 'high' | 'medium' | 'low'
+
+/** One planned case with its stored verdict and, for a failed case, its analysis. */
+export type PlannedCase = {
+  case_id: string
+  position: number
+  title: string
+  goal: string
+  expected_outcome: string
+  priority: CasePriority
+  status: PlanCaseStatus
+  evidence_step_indexes: number[]
+  note: string | null
+  evaluated_at: string | null
+  failure_class: FailureClass | null
+  failure_explanation: string | null
+  failure_analyzed_at: string | null
+}
+
+/** The latest stored plan of a session. */
+export type SessionPlan = {
+  session_id: string
+  plan_id: string
+  version: number
+  status: PlanStatus
+  model: string
+  evaluated_by_model: string | null
+  plan: { summary: string; test_cases: PlannedCase[] }
+  created_at: string
+}
+
+export type ConsoleEntry = { source: 'console' | 'pageerror'; text: string }
+
+export type FailedRequest = {
+  url: string
+  method: string
+  status: number | null
+  failure: string | null
+}
+
+export type PageObservation = {
+  requested_url: string
+  final_url: string
+  status: number | null
+  duration_ms: number
+  dom: {
+    title: string
+    headings: string[]
+    buttons: string[]
+    links: string[]
+    inputs: string[]
+    text_excerpt: string
+  }
+  console_errors: ConsoleEntry[]
+  failed_requests: FailedRequest[]
+}
+
+/** One recorded step: what was done, and what the browser showed afterwards. */
+export type SessionStep = {
+  index: number
+  action: 'observe' | 'click' | 'fill' | 'press'
+  target: string | null
+  value_length: number | null
+  duration_ms: number
+  observation: PageObservation | null
+  error: string | null
+  case_id: string | null
+  created_at: string
+}
+
 export type SessionCreatePayload = {
   url: string
   objective: string
@@ -134,4 +207,13 @@ export function createSession(payload: SessionCreatePayload): Promise<Session> {
     method: 'POST',
     body: JSON.stringify(payload),
   })
+}
+
+/** The latest stored plan; a session that was never planned answers `404`. */
+export function fetchPlan(sessionId: string, signal?: AbortSignal): Promise<SessionPlan> {
+  return request<SessionPlan>(`/sessions/${sessionId}/plan`, { signal })
+}
+
+export function fetchSteps(sessionId: string, signal?: AbortSignal): Promise<SessionStep[]> {
+  return request<SessionStep[]>(`/sessions/${sessionId}/steps`, { signal })
 }

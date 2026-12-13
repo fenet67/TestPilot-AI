@@ -1,7 +1,8 @@
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowUpRight, FileText } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { StatusBadge } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -15,6 +16,7 @@ import { formatAbsoluteTime, formatLimits, formatRelativeTime } from '@/lib/form
 type SessionDetailDialogProps = {
   session: Session | null
   onOpenChange: (open: boolean) => void
+  onOpenReport: (session: Session) => void
 }
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -26,7 +28,11 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-export function SessionDetailDialog({ session, onOpenChange }: SessionDetailDialogProps) {
+export function SessionDetailDialog({
+  session,
+  onOpenChange,
+  onOpenReport,
+}: SessionDetailDialogProps) {
   return (
     <Dialog open={session !== null} onOpenChange={onOpenChange}>
       <DialogContent>
@@ -67,9 +73,15 @@ export function SessionDetailDialog({ session, onOpenChange }: SessionDetailDial
               </Field>
             </dl>
 
-            <p className="mt-3 text-[11px] leading-relaxed text-muted-foreground">
-              Steps, evidence and verdicts appear here once the agent loop is wired up on Day 12.
-            </p>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
+              <p className="text-[11px] text-muted-foreground">
+                Plan, verdicts and recorded steps are on the Reports screen.
+              </p>
+              <Button variant="outline" size="sm" onClick={() => onOpenReport(session)}>
+                <FileText />
+                Open report
+              </Button>
+            </div>
           </>
         )}
       </DialogContent>

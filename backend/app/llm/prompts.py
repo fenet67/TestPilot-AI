@@ -34,8 +34,6 @@ MAX_PAGE_ERRORS = 5
 MAX_PAGE_FAILURES = 5
 MAX_EVIDENCE_STEPS = 15
 MAX_EVIDENCE_TEXT = 400
-# One failed case is explained from a few steps, not from its whole history.
-MAX_FAILURE_STEPS = 6
 
 
 @dataclass(frozen=True)
@@ -188,7 +186,8 @@ def build_failure_input(
 
     Only the failed cases and the steps that support them are sent, so the request
     stays small however many cases passed. The class is included as a decided fact:
-    the model explains it, it does not choose it.
+    the model explains it, it does not choose it. The steps are not capped again here:
+    the failure service already selected them and kept every step the verdict cited.
     """
     payload = {
         "objective": session.objective,
@@ -205,7 +204,7 @@ def build_failure_input(
                 "classification": classes[case.case_id].value,
                 "steps": [
                     _evidence_step(step)
-                    for step in steps_by_case.get(case.case_id, [])[:MAX_FAILURE_STEPS]
+                    for step in steps_by_case.get(case.case_id, [])
                 ],
             }
             for case in failures

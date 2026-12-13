@@ -116,6 +116,14 @@ unreachable one renders a retry panel. The create form validates shape and limit
 `400`/`422` body from the server is what the user sees, because the client is not the authority on
 which targets are allowed.
 
+Day 15 adds the report screen and the first place the dashboard reads more than one resource.
+`App.tsx` holds the active screen as state — two screens do not justify a router yet — and
+`ReportsScreen` reads `GET /plan` and `GET /steps` through `use-report`. The hook tags its answer with
+the session id, so switching sessions shows `loading` without a state update inside the effect, and a
+`404` on the plan becomes a "no plan" state rather than a failure. The screen is read-only: it renders
+the stored class and explanation instead of asking for another one, because a report must show what
+was decided, and a view must not spend model budget.
+
 Day 6 persists sessions in PostgreSQL. `app/db/session.py` builds one engine from `DATABASE_URL` and a
 `sessionmaker`; `app/models/session.py` maps the `testing_sessions` table; and `SessionService` now
 receives the session factory instead of holding a dict. That constructor argument is the seam the test
@@ -413,6 +421,8 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 14 | The failure class is computed, not generated | Three fixed rules over stored steps give the same class for the same evidence; a model asked to classify could drift between runs and could be steered by page text |
 | 14 | The model receives the class as a fact and returns only an explanation | Explaining evidence is a language task; naming the owner of a failure is a policy decision, so the two are separated |
 | 14 | A new verdict clears the stored failure analysis | The explanation describes a verdict; once that verdict is replaced, keeping the old text would misreport the case |
+| 15 | The report screen is read-only | A report shows what was decided; planning, evaluating or analysing from a view would spend model budget on a page load and blur the difference between evidence and a new claim |
+| 15 | Screens are switched by state, not a router | Two screens and no deep links yet; a router would add URL surface nothing else asks for, and the Day 15 rule is to build what the screen needs |
 
 ---
 

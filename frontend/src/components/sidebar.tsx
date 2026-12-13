@@ -1,17 +1,27 @@
-import { FlaskConical, LayoutDashboard, Lock } from 'lucide-react'
+import { FileText, FlaskConical, LayoutDashboard, Lock } from 'lucide-react'
 
 import { HealthPill } from '@/components/health-pill'
 import type { HealthState } from '@/hooks/use-health'
 import { cn } from '@/lib/utils'
 
-/** Screens that exist today. Everything else is listed but not clickable. */
-const UPCOMING = [
-  { label: 'Test runs', day: 'Day 12' },
-  { label: 'Reports', day: 'Day 15' },
-  { label: 'Bug reports', day: 'Day 16' },
-]
+/** The screens that exist today. */
+export type View = 'sessions' | 'reports'
 
-export function Sidebar({ health }: { health: HealthState }) {
+const NAV_ITEMS = [
+  { view: 'sessions', label: 'Sessions', icon: LayoutDashboard },
+  { view: 'reports', label: 'Reports', icon: FileText },
+] as const
+
+/** Screens that are listed but not clickable yet. */
+const UPCOMING = [{ label: 'Bug reports', day: 'Day 16' }]
+
+type SidebarProps = {
+  health: HealthState
+  view: View
+  onNavigate: (view: View) => void
+}
+
+export function Sidebar({ health, view, onNavigate }: SidebarProps) {
   return (
     <aside className="sticky top-0 hidden h-svh w-60 shrink-0 flex-col border-r border-border bg-card/40 lg:flex">
       <div className="flex items-center gap-2.5 px-5 py-5">
@@ -25,13 +35,27 @@ export function Sidebar({ health }: { health: HealthState }) {
       </div>
 
       <nav className="flex flex-col gap-1 px-3" aria-label="Main">
-        <span
-          aria-current="page"
-          className="flex items-center gap-2.5 rounded-lg bg-primary/15 px-3 py-2 text-[13px] font-medium text-primary"
-        >
-          <LayoutDashboard className="size-4 text-primary" />
-          Sessions
-        </span>
+        {NAV_ITEMS.map((item) => {
+          const Icon = item.icon
+          const isCurrent = item.view === view
+          return (
+            <button
+              key={item.view}
+              type="button"
+              onClick={() => onNavigate(item.view)}
+              aria-current={isCurrent ? 'page' : undefined}
+              className={cn(
+                'flex items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] transition-colors',
+                isCurrent
+                  ? 'bg-primary/15 font-medium text-primary'
+                  : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
+              )}
+            >
+              <Icon className={cn('size-4', isCurrent && 'text-primary')} />
+              {item.label}
+            </button>
+          )
+        })}
 
         <p className="mt-5 mb-1 px-3 text-[10px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
           Coming next
@@ -58,9 +82,9 @@ export function Sidebar({ health }: { health: HealthState }) {
       <div className="mt-auto flex flex-col gap-3 border-t border-border px-5 py-4">
         <HealthPill state={health} />
         <p className="text-[11px] text-muted-foreground">
-          Day 5 · Dashboard
+          Day 15 · Reports
           <br />
-          Sessions are in memory until Day 6.
+          Plans and evidence are stored in PostgreSQL.
         </p>
       </div>
     </aside>

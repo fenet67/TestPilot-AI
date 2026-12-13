@@ -58,6 +58,7 @@ from app.services.sessions import SessionService, get_session_service
 
 # How many of a case's steps are shown and stored as its evidence. A few steps are
 # enough to explain a failure, and the cap keeps a long case from filling the prompt.
+# A step the verdict cited is always kept, even when the cited steps alone exceed it.
 MAX_FAILURE_EVIDENCE_STEPS = 6
 
 
@@ -182,22 +183,25 @@ def classify_failure(steps: list[SessionStepResponse]) -> FailureClass:
 def _evidence_for(
     case: PlannedCase, steps: list[SessionStepResponse]
 ) -> list[SessionStepResponse]:
-    """The steps that support a case: the cited ones, then the ones it served.
+    """The steps that support a case: every cited step, then the ones it served.
 
     The evaluator cites steps, and the loop stamps each step with the case it served.
-    Both are real evidence, so the union is used; cited steps come first so the cap
-    never drops the evidence the verdict itself relied on.
+    Both are real evidence. A cited step is taken first and is never dropped, because
+    the verdict relied on it; the remaining room up to the cap is filled from the
+    steps the case served. The result is ordered by step index for reading.
     """
     by_index = {step.index: step for step in steps}
     selected: dict[int, SessionStepResponse] = {}
     for index in case.evidence_step_indexes:
         step = by_index.get(index)
         if step is not None:
-            selected[index] = step
+            selected.setdefault(index, step)
     for step in steps:
+        if len(selected) >= MAX_FAILURE_EVIDENCE_STEPS:
+            break
         if step.case_id == case.case_id:
             selected.setdefault(step.index, step)
-    return [selected[index] for index in sorted(selected)][:MAX_FAILURE_EVIDENCE_STEPS]
+    return [selected[index] for index in sorted(selected)]
 
 
 _client = OpenAIResponsesClient()

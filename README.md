@@ -8,15 +8,16 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 14 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 15 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
 and executes those decisions until the model finishes or a limit stops it, a structured plan that is
 stored and judged case by case against the steps the run recorded, a bounded re-plan when a case
-cannot be finished within its allowance, and a failure analysis that classifies each failed case from
-its stored evidence while the model explains it. Nothing below is claimed to work until it is
-implemented, tested and recorded in the daily report.
+cannot be finished within its allowance, a failure analysis that classifies each failed case from its
+stored evidence while the model explains it, and a report screen that reads the plan, the verdicts,
+the analysis and the steps back. Nothing below is claimed to work until it is implemented, tested and
+recorded in the daily report.
 
 ---
 
@@ -121,15 +122,16 @@ TestPilot-AI/
 │   └── .env.example
 ├── frontend/
 │   ├── src/
-│   │   ├── App.tsx              # dashboard: stats, session table, system card
+│   │   ├── App.tsx              # layout, which screen is active, which dialog is open
 │   │   ├── components/
 │   │   │   ├── ui/              # shadcn-style primitives (button, card, dialog, table…)
 │   │   │   ├── sessions-panel.tsx       # table + loading/empty/error states
+│   │   │   ├── reports-screen.tsx       # plan, verdicts, failure analysis, steps
 │   │   │   ├── new-session-dialog.tsx   # create form, wired to POST /sessions
 │   │   │   ├── session-detail-dialog.tsx
 │   │   │   ├── sidebar.tsx  topbar.tsx  stat-card.tsx
 │   │   │   └── status-badge.tsx  system-card.tsx  health-pill.tsx
-│   │   ├── hooks/               # use-health (polling), use-sessions (list + refresh)
+│   │   ├── hooks/               # use-health (polling), use-sessions, use-report
 │   │   ├── lib/                 # api.ts (typed client), format.ts, utils.ts
 │   │   └── index.css            # design tokens + Tailwind theme
 │   └── vite.config.ts           # React + Tailwind plugins, @/ alias
@@ -453,6 +455,28 @@ and `failure_analyzed_at` beside the verdict. A new evaluation clears them: an e
 verdict that no longer exists would be misleading. Analysis, like evaluation, works on a finished
 session because it reads stored evidence and never touches the page. Only `application_bug` can become
 a bug report later; the other two are the test's own problem, not the site's.
+
+---
+
+## Reports (Day 15)
+
+The second screen reads a session's stored results. It never calls the model and never touches the
+page: `GET /api/v1/sessions/{id}/plan` and `GET /api/v1/sessions/{id}/steps` supply every value.
+
+| Area | Source |
+| --- | --- |
+| Session list | The same `GET /api/v1/sessions` the dashboard uses; pick one to read it |
+| Plan header | Version, derived plan status, planning and evaluating models, creation time, summary |
+| Test cases | Stored verdicts, priority, the verdict note, the cited step indexes, and the failure class with its explanation when the case was analysed |
+| Evidence steps | Every recorded step: action, target, page title and HTTP status, step error, console errors and failed requests |
+
+A session that was never planned is a state of its own, not an error: the screen says no plan exists
+and names the call that creates one. Reloading refetches only the report. `use-report.ts` tags its
+answer with the session id, so a new selection reads as loading without a state update inside the
+effect, and a `404` on the plan becomes "no plan" instead of a failure message.
+
+No button on this screen plans, runs, evaluates or analyses. Those are separate API calls with a
+cost, and a report is a view of what is already stored. Charts stay out until Day 17.
 
 ---
 

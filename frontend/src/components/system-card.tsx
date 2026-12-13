@@ -46,8 +46,8 @@ export function SystemCard({ health }: { health: HealthState }) {
         </dl>
 
         <p className="mt-3 border-t border-border pt-3 text-[11px] leading-relaxed text-muted-foreground">
-          Sessions live in process memory, so they reset when the backend restarts. PostgreSQL lands
-          on Day 6.
+          Sessions, plans and steps are stored in PostgreSQL. A live browser page is held by the
+          backend process for the length of a run.
         </p>
       </CardContent>
     </Card>

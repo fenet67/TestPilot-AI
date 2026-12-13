@@ -1,8 +1,8 @@
-import { Ban, CheckCircle2, Circle, Clock, Loader2, XCircle } from 'lucide-react'
+import { Ban, CheckCircle2, Circle, Clock, Loader2, MinusCircle, XCircle } from 'lucide-react'
 import type { ComponentType } from 'react'
 
 import { Badge } from '@/components/ui/badge'
-import type { SessionStatus } from '@/lib/api'
+import type { PlanCaseStatus, PlanStatus, SessionStatus } from '@/lib/api'
 
 type StatusMeta = {
   label: string
@@ -27,6 +27,44 @@ export function StatusBadge({ status }: { status: SessionStatus }) {
   return (
     <Badge variant={meta.variant}>
       <Icon className={meta.spin ? 'animate-spin' : undefined} />
+      {meta.label}
+    </Badge>
+  )
+}
+
+const CASE_STATUS_META: Record<PlanCaseStatus, StatusMeta> = {
+  pending: { label: 'Pending', variant: 'default', icon: Circle },
+  passed: { label: 'Passed', variant: 'success', icon: CheckCircle2 },
+  failed: { label: 'Failed', variant: 'danger', icon: XCircle },
+  skipped: { label: 'Skipped', variant: 'default', icon: MinusCircle },
+}
+
+export function CaseStatusBadge({ status }: { status: PlanCaseStatus }) {
+  const meta = CASE_STATUS_META[status]
+  const Icon = meta.icon
+
+  return (
+    <Badge variant={meta.variant}>
+      <Icon />
+      {meta.label}
+    </Badge>
+  )
+}
+
+const PLAN_STATUS_META: Record<PlanStatus, StatusMeta> = {
+  pending: { label: 'Pending', variant: 'default', icon: Circle },
+  partial: { label: 'Partial', variant: 'warning', icon: Clock },
+  passed: { label: 'Passed', variant: 'success', icon: CheckCircle2 },
+  failed: { label: 'Failed', variant: 'danger', icon: XCircle },
+}
+
+export function PlanStatusBadge({ status }: { status: PlanStatus }) {
+  const meta = PLAN_STATUS_META[status]
+  const Icon = meta.icon
+
+  return (
+    <Badge variant={meta.variant}>
+      <Icon />
       {meta.label}
     </Badge>
   )

@@ -1,23 +1,27 @@
 import { ArrowUpRight, Globe, Plus, RefreshCw } from 'lucide-react'
 
 import { HealthPill } from '@/components/health-pill'
+import type { View } from '@/components/sidebar'
 import { Button } from '@/components/ui/button'
 import type { HealthState } from '@/hooks/use-health'
 import { API_BASE_URL } from '@/lib/api'
 
 type TopbarProps = {
   health: HealthState
+  view: View
   isRefreshing: boolean
   onRefresh: () => void
   onCreate: () => void
 }
 
-export function Topbar({ health, isRefreshing, onRefresh, onCreate }: TopbarProps) {
+export function Topbar({ health, view, isRefreshing, onRefresh, onCreate }: TopbarProps) {
   return (
     <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b border-border bg-background/80 px-4 py-3 backdrop-blur-md sm:px-6">
       <div className="flex items-center gap-2 text-[13px]">
         <span className="font-medium lg:hidden">TestPilot AI</span>
-        <span className="hidden text-muted-foreground lg:inline">Workspace / Sessions</span>
+        <span className="hidden text-muted-foreground lg:inline">
+          Workspace / {view === 'reports' ? 'Reports' : 'Sessions'}
+        </span>
         <span className="lg:hidden">
           <HealthPill state={health} />
         </span>
