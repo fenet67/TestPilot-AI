@@ -15,6 +15,7 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, status
 
 from app.schemas.actions import BrowserAction
+from app.schemas.bugs import SessionBugReportsResponse
 from app.schemas.decisions import SessionDecisionResponse
 from app.schemas.failures import SessionFailuresResponse
 from app.schemas.loop import (
@@ -26,6 +27,7 @@ from app.schemas.plans import SessionPlanResponse
 from app.schemas.session import SessionResponse
 from app.schemas.steps import SessionFinish, SessionRunResponse, SessionStepResponse
 from app.services.agent_loop import AgentLoopService, get_agent_loop
+from app.services.bugs import BugReportService, get_bug_service
 from app.services.failures import FailureService, get_failure_service
 from app.services.planner import PlannerService, get_planner
 from app.services.planning import PlanService, get_plan_service
@@ -38,6 +40,7 @@ PlannerDep = Annotated[PlannerService, Depends(get_planner)]
 AgentLoopDep = Annotated[AgentLoopService, Depends(get_agent_loop)]
 PlanDep = Annotated[PlanService, Depends(get_plan_service)]
 FailureDep = Annotated[FailureService, Depends(get_failure_service)]
+BugDep = Annotated[BugReportService, Depends(get_bug_service)]
 
 BUDGET_RESPONSES: dict[int | str, dict[str, str]] = {
     409: {"description": "Session is not running, or its step/duration budget is spent"}
@@ -189,6 +192,45 @@ async def analyze_failures(
     session_id: UUID, service: FailureDep
 ) -> SessionFailuresResponse:
     return await service.analyze(session_id)
+
+
+@router.post(
+    "/{session_id}/plan/bug-reports",
+    response_model=SessionBugReportsResponse,
+    summary="Build bug reports from the analysed application bugs",
+    description=(
+        "Reads the latest plan's analysed application-bug failures and stores one "
+        "report per case: title, severity, expected and actual behaviour, "
+        "reproduction steps and the evidence steps. Every value comes from stored "
+        "rows, so no model is called, no page is touched, and the session may be "
+        "finished. Generating again updates the same report."
+    ),
+    responses={
+        404: {"description": "The session has no stored plan"},
+        409: {"description": "The plan has no analysed application bug to report"},
+    },
+)
+def generate_bug_reports(
+    session_id: UUID, service: BugDep
+) -> SessionBugReportsResponse:
+    return service.generate(session_id)
+
+
+@router.get(
+    "/{session_id}/plan/bug-reports",
+    response_model=SessionBugReportsResponse,
+    summary="Read the stored bug reports",
+    description=(
+        "Returns the bug reports stored for the session's latest plan. An empty "
+        "list means no report has been generated yet. A session that was never "
+        "planned is a 404."
+    ),
+    responses={404: {"description": "The session has no stored plan"}},
+)
+def list_bug_reports(
+    session_id: UUID, service: BugDep
+) -> SessionBugReportsResponse:
+    return service.get_reports(session_id)
 
 
 @router.post(

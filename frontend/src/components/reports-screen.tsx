@@ -1,4 +1,4 @@
-import { AlertTriangle, FileText, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Bug, FileText, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 import { CaseStatusBadge, PlanStatusBadge, StatusBadge } from '@/components/status-badge'
@@ -8,7 +8,15 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useReport, type ReportState } from '@/hooks/use-report'
-import type { CasePriority, FailureClass, PlannedCase, Session, SessionStep } from '@/lib/api'
+import type {
+  BugReport,
+  BugSeverity,
+  CasePriority,
+  FailureClass,
+  PlannedCase,
+  Session,
+  SessionStep,
+} from '@/lib/api'
 import { formatAbsoluteTime, formatRelativeTime, splitTarget } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -22,6 +30,13 @@ const PRIORITY_VARIANT: Record<CasePriority, 'danger' | 'warning' | 'default'> =
   high: 'danger',
   medium: 'warning',
   low: 'default',
+}
+
+const SEVERITY_META: Record<BugSeverity, { label: string; variant: 'danger' | 'warning' | 'info' }> = {
+  critical: { label: 'Critical', variant: 'danger' },
+  high: { label: 'High', variant: 'danger' },
+  medium: { label: 'Medium', variant: 'warning' },
+  low: { label: 'Low', variant: 'info' },
 }
 
 type ReportsScreenProps = {
@@ -166,8 +181,9 @@ function ReportBody({
     )
   }
 
-  const { plan, steps } = state
+  const { plan, steps, bugReports } = state
   const cases = plan.plan.test_cases
+  const analysedBugs = cases.filter((item) => item.failure_class === 'application_bug').length
   const counts = {
     passed: cases.filter((item) => item.status === 'passed').length,
     failed: cases.filter((item) => item.status === 'failed').length,
@@ -213,6 +229,10 @@ function ReportBody({
         </CardContent>
       </Card>
 
+      {(bugReports.reports.length > 0 || analysedBugs > 0) && (
+        <BugReportsCard reports={bugReports.reports} analysedBugs={analysedBugs} />
+      )}
+
       <Card>
         <CardHeader className="pb-3">
           <CardTitle>Test cases</CardTitle>
@@ -243,6 +263,103 @@ function ReportBody({
           </CardContent>
         )}
       </Card>
+    </div>
+  )
+}
+
+function BugReportsCard({
+  reports,
+  analysedBugs,
+}: {
+  reports: BugReport[]
+  analysedBugs: number
+}) {
+  return (
+    <Card>
+      <CardHeader className="pb-3">
+        <CardTitle className="flex items-center gap-2">
+          <Bug className="size-4 text-rose-300" />
+          Bug reports
+        </CardTitle>
+        <CardDescription>
+          {reports.length === 0
+            ? `${analysedBugs} analysed application bug${analysedBugs === 1 ? '' : 's'} — no report generated yet.`
+            : `${reports.length} report${reports.length === 1 ? '' : 's'} built only from stored evidence.`}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        {reports.length === 0 ? (
+          <p className="text-[13px] text-muted-foreground">
+            Generate one from the stored analysis with{' '}
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
+              POST /sessions/&#123;id&#125;/plan/bug-reports
+            </code>
+            . It reads stored rows only and does not call the model.
+          </p>
+        ) : (
+          reports.map((report) => <BugReportBlock key={report.id} report={report} />)
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function BugReportBlock({ report }: { report: BugReport }) {
+  const severity = SEVERITY_META[report.severity]
+
+  return (
+    <div className="rounded-lg border border-border bg-background/40 p-3.5">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="flex min-w-0 gap-2 text-[13px] font-medium">
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {report.position + 1}
+          </span>
+          <span className="break-words">{report.title}</span>
+        </p>
+        <Badge variant={severity.variant}>{severity.label}</Badge>
+      </div>
+
+      <dl className="mt-2.5 grid gap-2 sm:grid-cols-2">
+        <div className="flex flex-col gap-0.5">
+          <dt className="text-[10px] tracking-[0.08em] text-muted-foreground uppercase">
+            Expected
+          </dt>
+          <dd className="text-[12.5px] text-muted-foreground">{report.expected_behavior}</dd>
+        </div>
+        <div className="flex flex-col gap-0.5">
+          <dt className="text-[10px] tracking-[0.08em] text-muted-foreground uppercase">
+            Actual
+          </dt>
+          <dd className="whitespace-pre-line text-[12.5px] text-muted-foreground">
+            {report.actual_behavior}
+          </dd>
+        </div>
+      </dl>
+
+      {report.reproduction_steps.length > 0 && (
+        <div className="mt-3">
+          <p className="text-[10px] tracking-[0.08em] text-muted-foreground uppercase">
+            Reproduction steps
+          </p>
+          <ol className="mt-1 flex list-decimal flex-col gap-0.5 pl-4 text-[12.5px]">
+            {report.reproduction_steps.map((step) => (
+              <li key={step}>{step}</li>
+            ))}
+          </ol>
+        </div>
+      )}
+
+      {report.evidence_step_indexes.length > 0 && (
+        <p className="mt-2 font-mono text-[11px] text-muted-foreground">
+          evidence from step{report.evidence_step_indexes.length === 1 ? '' : 's'}{' '}
+          {report.evidence_step_indexes.join(', ')} · generated{' '}
+          {formatRelativeTime(report.created_at)}
+        </p>
+      )}
+
+      <p className="mt-2 rounded-md border border-border bg-muted/30 p-3 text-[12.5px] leading-relaxed">
+        {report.analysis}
+      </p>
     </div>
   )
 }

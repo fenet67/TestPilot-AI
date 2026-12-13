@@ -69,11 +69,11 @@ app/
   schemas/        Pydantic models: the API contract, validated on the way out
   core/           configuration, logging, security utilities
   services/       business logic (sessions, runs; planning, evaluation, loop,
-                  failure analysis)                                    [Day 2, 7, 9–14]
+                  failure analysis, bug reports)                       [Day 2, 7, 9–14, 16]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
-  models/         ORM tables (sessions, steps, plans, cases)           [Day 6–7, 11]
+  models/         ORM tables (sessions, steps, plans, cases, bug reports) [Day 6–7, 11, 16]
 ```
 
 Rules:
@@ -123,6 +123,18 @@ the session id, so switching sessions shows `loading` without a state update ins
 `404` on the plan becomes a "no plan" state rather than a failure. The screen is read-only: it renders
 the stored class and explanation instead of asking for another one, because a report must show what
 was decided, and a view must not spend model budget.
+
+Day 16 turns the analysed failure into a report the site's owner can act on. Only
+`application_bug` becomes one: the other two classes describe the test or the tooling.
+The important choice is that `BugReportService` calls no model. Day 14 already asked
+the model for an explanation; a report is an assembly of stored rows — the case's
+title and expected outcome, the stored explanation, the severity computed from the
+evidence, the recorded actions as reproduction steps and the failing observations as
+the actual result. That keeps a report reproducible from the database, lets it be
+built after the session has finished, and keeps the rule that code decides facts and
+the model explains them. A report is one row per case: generating again updates it,
+and a new verdict or analysis deletes it, because the report would quote a result
+that no longer exists.
 
 Day 6 persists sessions in PostgreSQL. `app/db/session.py` builds one engine from `DATABASE_URL` and a
 `sessionmaker`; `app/models/session.py` maps the `testing_sessions` table; and `SessionService` now

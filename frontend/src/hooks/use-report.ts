@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 
 import {
   ApiError,
+  fetchBugReports,
   fetchPlan,
   fetchSteps,
+  type SessionBugReports,
   type SessionPlan,
   type SessionStep,
 } from '@/lib/api'
@@ -13,7 +15,7 @@ export type ReportState =
   | { status: 'loading' }
   | { status: 'missing' }
   | { status: 'error'; error: string }
-  | { status: 'ready'; plan: SessionPlan; steps: SessionStep[] }
+  | { status: 'ready'; plan: SessionPlan; steps: SessionStep[]; bugReports: SessionBugReports }
 
 type Loaded = { sessionId: string; state: ReportState }
 
@@ -39,11 +41,13 @@ export function useReport(sessionId: string | null) {
 
     async function load() {
       try {
-        const [plan, steps] = await Promise.all([
+        const [plan, steps, bugReports] = await Promise.all([
           fetchPlan(id, controller.signal),
           fetchSteps(id, controller.signal),
+          fetchBugReports(id, controller.signal),
         ])
-        if (!controller.signal.aborted) setLoaded({ sessionId: id, state: { status: 'ready', plan, steps } })
+        if (!controller.signal.aborted)
+          setLoaded({ sessionId: id, state: { status: 'ready', plan, steps, bugReports } })
       } catch (error) {
         if (controller.signal.aborted) return
         if (error instanceof ApiError && error.status === 404) {

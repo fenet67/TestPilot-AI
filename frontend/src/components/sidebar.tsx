@@ -1,4 +1,4 @@
-import { FileText, FlaskConical, LayoutDashboard, Lock } from 'lucide-react'
+import { FileText, FlaskConical, LayoutDashboard } from 'lucide-react'
 
 import { HealthPill } from '@/components/health-pill'
 import type { HealthState } from '@/hooks/use-health'
@@ -11,9 +11,6 @@ const NAV_ITEMS = [
   { view: 'sessions', label: 'Sessions', icon: LayoutDashboard },
   { view: 'reports', label: 'Reports', icon: FileText },
 ] as const
-
-/** Screens that are listed but not clickable yet. */
-const UPCOMING = [{ label: 'Bug reports', day: 'Day 16' }]
 
 type SidebarProps = {
   health: HealthState
@@ -57,34 +54,14 @@ export function Sidebar({ health, view, onNavigate }: SidebarProps) {
           )
         })}
 
-        <p className="mt-5 mb-1 px-3 text-[10px] font-medium tracking-[0.08em] text-muted-foreground uppercase">
-          Coming next
-        </p>
-        {UPCOMING.map((item) => (
-          <span
-            key={item.label}
-            aria-disabled="true"
-            title={`Scheduled for ${item.day}`}
-            className={cn(
-              'flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-[13px]',
-              'text-muted-foreground/60',
-            )}
-          >
-            <span className="flex items-center gap-2.5">
-              <Lock className="size-3.5" />
-              {item.label}
-            </span>
-            <span className="text-[10px] text-muted-foreground/50">{item.day}</span>
-          </span>
-        ))}
       </nav>
 
       <div className="mt-auto flex flex-col gap-3 border-t border-border px-5 py-4">
         <HealthPill state={health} />
         <p className="text-[11px] text-muted-foreground">
-          Day 15 · Reports
+          Day 16 · Bug reports
           <br />
-          Plans and evidence are stored in PostgreSQL.
+          Plans, evidence and reports are stored in PostgreSQL.
         </p>
       </div>
     </aside>

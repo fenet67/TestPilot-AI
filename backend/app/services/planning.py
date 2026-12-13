@@ -27,7 +27,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.exceptions import (
@@ -50,6 +50,7 @@ from app.llm.prompts import (
     build_plan_input,
     select_evidence_steps,
 )
+from app.models.bug import BugReportRow
 from app.models.plan import SessionPlan, SessionTestCase
 from app.schemas.plans import (
     PlanCaseStatus,
@@ -217,6 +218,10 @@ class PlanService:
                 row.failure_explanation = None
                 row.failure_analyzed_at = None
                 row.failure_analysis_model = None
+            # A bug report quotes the verdict and the explanation, so a new verdict
+            # makes it stale. Drop it with the old analysis instead of leaving a
+            # report that describes a result the plan no longer holds.
+            db.execute(delete(BugReportRow).where(BugReportRow.plan_id == plan_id))
             plan_row = db.get(SessionPlan, plan_id)
             if plan_row is not None:
                 plan_row.evaluated_by_model = self._client.model

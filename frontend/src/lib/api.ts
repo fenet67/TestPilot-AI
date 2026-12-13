@@ -67,6 +67,33 @@ export type SessionPlan = {
   created_at: string
 }
 
+export type BugSeverity = 'critical' | 'high' | 'medium' | 'low'
+
+/** One stored bug report, built from an analysed application-bug case. */
+export type BugReport = {
+  id: string
+  session_id: string
+  plan_id: string
+  case_id: string
+  position: number
+  title: string
+  severity: BugSeverity
+  expected_behavior: string
+  actual_behavior: string
+  reproduction_steps: string[]
+  evidence_step_indexes: number[]
+  analysis: string
+  created_at: string
+}
+
+/** The reports stored for a session's latest plan. */
+export type SessionBugReports = {
+  session_id: string
+  plan_id: string
+  version: number
+  reports: BugReport[]
+}
+
 export type ConsoleEntry = { source: 'console' | 'pageerror'; text: string }
 
 export type FailedRequest = {
@@ -216,4 +243,12 @@ export function fetchPlan(sessionId: string, signal?: AbortSignal): Promise<Sess
 
 export function fetchSteps(sessionId: string, signal?: AbortSignal): Promise<SessionStep[]> {
   return request<SessionStep[]>(`/sessions/${sessionId}/steps`, { signal })
+}
+
+/** The stored bug reports; empty until `POST /plan/bug-reports` has run. */
+export function fetchBugReports(
+  sessionId: string,
+  signal?: AbortSignal,
+): Promise<SessionBugReports> {
+  return request<SessionBugReports>(`/sessions/${sessionId}/plan/bug-reports`, { signal })
 }

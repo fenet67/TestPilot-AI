@@ -30,7 +30,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.exceptions import SessionStateError
@@ -44,6 +44,7 @@ from app.llm.failures import (
     parse_failure_explanations,
 )
 from app.llm.prompts import build_failure_input
+from app.models.bug import BugReportRow
 from app.models.plan import SessionTestCase
 from app.schemas.failures import (
     CaseFailure,
@@ -158,6 +159,9 @@ class FailureService:
                 row.failure_explanation = by_id[row.id].explanation
                 row.failure_analyzed_at = analyzed_at
                 row.failure_analysis_model = self._client.model
+            # A bug report quotes the explanation that was just replaced, so it has
+            # to be regenerated from the new one.
+            db.execute(delete(BugReportRow).where(BugReportRow.case_id.in_(classes)))
 
 
 def classify_failure(steps: list[SessionStepResponse]) -> FailureClass:

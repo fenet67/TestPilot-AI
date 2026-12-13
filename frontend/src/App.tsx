@@ -130,7 +130,8 @@ export default function App() {
                 </h1>
                 <p className="max-w-2xl text-[13px] text-muted-foreground">
                   Read only: the stored plan, each case verdict, the failure analysis the code
-                  classified, and the steps the browser recorded. Nothing here calls the model.
+                  classified, the bug reports built from it, and the steps the browser recorded.
+                  Nothing here calls the model.
                 </p>
               </div>
 

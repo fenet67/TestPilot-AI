@@ -8,16 +8,16 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 15 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 16 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
 and executes those decisions until the model finishes or a limit stops it, a structured plan that is
 stored and judged case by case against the steps the run recorded, a bounded re-plan when a case
 cannot be finished within its allowance, a failure analysis that classifies each failed case from its
-stored evidence while the model explains it, and a report screen that reads the plan, the verdicts,
-the analysis and the steps back. Nothing below is claimed to work until it is implemented, tested and
-recorded in the daily report.
+stored evidence while the model explains it, a report screen that reads the plan, the verdicts,
+the analysis and the steps back, and a bug report assembled from every analysed application bug. Nothing
+below is claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
 
@@ -73,12 +73,14 @@ TestPilot-AI/
 │   │   │   └── tools.py         # the four-tool contract + argument validation
 │   │   ├── models/
 │   │   │   ├── plan.py          # session_plans and session_test_cases tables
+│   │   │   ├── bug.py           # bug_reports table
 │   │   │   ├── session.py       # testing_sessions table
 │   │   │   └── step.py          # session_steps table
 │   │   ├── schemas/
 │   │   │   ├── actions.py       # the three validated browser actions
 │   │   │   ├── decisions.py     # one model proposal: action or finish
 │   │   │   ├── failures.py      # failure class and analysis response
+│   │   │   ├── bugs.py          # bug report and its severity
 │   │   │   ├── health.py        # API contract for health
 │   │   │   ├── loop.py          # agent-loop request, iterations and stop reason
 │   │   │   ├── observation.py   # what the browser reported for one page
@@ -87,6 +89,7 @@ TestPilot-AI/
 │   │   │   └── steps.py         # API contract for steps and run results
 │   │   └── services/
 │   │       ├── agent_loop.py    # decide → perform → repeat, with deterministic stops
+│   │       ├── bugs.py          # assemble reports from analysed application bugs
 │   │       ├── failures.py      # classify failed cases, explain them from evidence
 │   │       ├── planner.py       # prompt + model call + validated decision
 │   │       ├── planning.py      # stored test plans and evidence-based case verdicts
@@ -99,7 +102,8 @@ TestPilot-AI/
 │   │       ├── 0002_create_session_steps.py
 │   │       ├── 0003_create_session_plans.py
 │   │       ├── 0004_add_step_case_id.py
-│   │       └── 0005_add_case_failure_analysis.py
+│   │       ├── 0005_add_case_failure_analysis.py
+│   │       └── 0006_create_bug_reports.py
 │   ├── alembic.ini
 │   ├── tests/
 │   │   ├── conftest.py
@@ -107,6 +111,7 @@ TestPilot-AI/
 │   │   ├── test_browser_actions.py
 │   │   ├── test_browser_engine.py
 │   │   ├── test_agent_loop.py
+│   │   ├── test_bugs.py
 │   │   ├── test_failures.py
 │   │   ├── test_plan_loop.py
 │   │   ├── test_health.py
@@ -162,6 +167,8 @@ drives, rather than in a package of its own.
 | GET | `/api/v1/sessions/{id}/plan` | Read the latest stored plan and its case verdicts |
 | POST | `/api/v1/sessions/{id}/plan/evaluate` | Judge every case from the recorded steps; stores passed/failed/skipped |
 | POST | `/api/v1/sessions/{id}/plan/failures` | Classify each failed case and store a model-written explanation |
+| POST | `/api/v1/sessions/{id}/plan/bug-reports` | Build and store one bug report per analysed application bug |
+| GET | `/api/v1/sessions/{id}/plan/bug-reports` | Read the stored reports of the latest plan |
 | POST | `/api/v1/sessions/{id}/run` | Run the agent loop, working the stored plan's cases in order and re-planning once when a case cannot be finished; closes the session when it stops |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
@@ -177,7 +184,8 @@ session that is not running, `502` for a model failure or a plan that fails vali
 a key. `GET /plan` is a `404` before the session has been planned, and `/plan/evaluate` is a `404`
 without a stored plan, a `409` when no step has been performed yet, and `502`/`503` like `/plan`.
 `/plan/failures` is a `404` without a stored plan, a `409` when the plan has no failed case, and
-`502`/`503` like the other model calls.
+`502`/`503` like the other model calls. `/plan/bug-reports` is a `404` without a stored plan and a
+`409` when the plan has no analysed application bug; it calls no model, so it has no `502`/`503`.
 
 ---
 
@@ -476,7 +484,36 @@ answer with the session id, so a new selection reads as loading without a state 
 effect, and a `404` on the plan becomes "no plan" instead of a failure message.
 
 No button on this screen plans, runs, evaluates or analyses. Those are separate API calls with a
-cost, and a report is a view of what is already stored. Charts stay out until Day 17.
+cost, and a report is a view of what is already stored. The screen also shows any stored bug reports.
+Charts stay out until Day 17.
+
+---
+
+## Bug reports (Day 16)
+
+A test assumption and an automation error are the test's problem, not the site's. Only an
+`application_bug` becomes a report, and `POST /sessions/{id}/plan/bug-reports` builds one for every
+analysed application bug in the latest plan.
+
+Nothing in a report is new prose from a model. The model explained the failure on Day 14; this step
+assembles what it and the run already stored:
+
+| Field | Source |
+| --- | --- |
+| Title and expected behaviour | The stored case |
+| Analysis | The explanation stored by the failure analysis |
+| Severity | Computed: `critical` for a 5xx document or an uncaught page exception, otherwise the case's priority |
+| Actual behaviour | The 5xx status, console errors and failed requests quoted from the evidence steps |
+| Reproduction steps | The recorded actions that served the case, in order |
+| Evidence steps | The steps the case served plus the steps its verdict cited |
+
+A report needs the failure analysis, so the order is: plan, run, evaluate, analyse, report. That is
+a `409` until an analysed application bug exists and a `404` until a plan exists. Generating again
+updates the same report instead of adding a second one. A new evaluation or a new analysis deletes
+the stored reports, because they would quote a verdict or an explanation that no longer exists.
+Because a report reads stored rows only, it needs no API key, touches no page, and works after the
+session has finished. `GET /sessions/{id}/plan/bug-reports` returns the stored list, and the Reports
+screen shows it.
 
 ---
 
