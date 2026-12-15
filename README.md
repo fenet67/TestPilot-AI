@@ -8,7 +8,7 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 16 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 17 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
@@ -16,8 +16,9 @@ and executes those decisions until the model finishes or a limit stops it, a str
 stored and judged case by case against the steps the run recorded, a bounded re-plan when a case
 cannot be finished within its allowance, a failure analysis that classifies each failed case from its
 stored evidence while the model explains it, a report screen that reads the plan, the verdicts,
-the analysis and the steps back, and a bug report assembled from every analysed application bug. Nothing
-below is claimed to work until it is implemented, tested and recorded in the daily report.
+the analysis and the steps back, a bug report assembled from every analysed application bug, and
+charts that plot the stored session list, case verdicts and step durations without inventing a point.
+Nothing below is claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
 
@@ -130,6 +131,7 @@ TestPilot-AI/
 │   │   ├── App.tsx              # layout, which screen is active, which dialog is open
 │   │   ├── components/
 │   │   │   ├── ui/              # shadcn-style primitives (button, card, dialog, table…)
+│   │   │   ├── charts.tsx               # Recharts plots derived from stored rows
 │   │   │   ├── sessions-panel.tsx       # table + loading/empty/error states
 │   │   │   ├── reports-screen.tsx       # plan, verdicts, failure analysis, steps
 │   │   │   ├── new-session-dialog.tsx   # create form, wired to POST /sessions
@@ -137,7 +139,7 @@ TestPilot-AI/
 │   │   │   ├── sidebar.tsx  topbar.tsx  stat-card.tsx
 │   │   │   └── status-badge.tsx  system-card.tsx  health-pill.tsx
 │   │   ├── hooks/               # use-health (polling), use-sessions, use-report
-│   │   ├── lib/                 # api.ts (typed client), format.ts, utils.ts
+│   │   ├── lib/                 # api.ts (typed client), chart-data.ts, format.ts, utils.ts
 │   │   └── index.css            # design tokens + Tailwind theme
 │   └── vite.config.ts           # React + Tailwind plugins, @/ alias
 ├── docs/
@@ -257,8 +259,8 @@ The React dashboard replaces the Day 1 placeholder and shows only what the API a
 | New session dialog | `POST /api/v1/sessions`, with the server's `400`/`422` message shown verbatim |
 | Backend card | `GET /api/v1/health`, polled every 30 s, plus the API base URL in use |
 
-There are no charts yet: Recharts arrives on Day 17, when runs produce a series worth plotting. Until
-then a chart would have to invent its data, which is exactly what this project is trying not to do.
+Charts arrive on Day 17 (see below). They plot only values the API returned, so the dashboard never
+invents a series to fill space.
 
 Layering follows the backend's: `App.tsx` composes the layout, `hooks/` own fetching and polling,
 `lib/api.ts` is the only module that knows the HTTP contract, and `components/ui/` holds the
@@ -484,8 +486,8 @@ answer with the session id, so a new selection reads as loading without a state 
 effect, and a `404` on the plan becomes "no plan" instead of a failure message.
 
 No button on this screen plans, runs, evaluates or analyses. Those are separate API calls with a
-cost, and a report is a view of what is already stored. The screen also shows any stored bug reports.
-Charts stay out until Day 17.
+cost, and a report is a view of what is already stored. The screen also shows any stored bug reports and the Day 17
+verdict and step-duration charts.
 
 ---
 
@@ -514,6 +516,28 @@ the stored reports, because they would quote a verdict or an explanation that no
 Because a report reads stored rows only, it needs no API key, touches no page, and works after the
 session has finished. `GET /sessions/{id}/plan/bug-reports` returns the stored list, and the Reports
 screen shows it.
+
+---
+
+## Charts (Day 17)
+
+Day 17 adds Recharts to the two screens that already have stored rows to plot. No endpoint was added:
+`lib/chart-data.ts` derives every series from data the screen already loaded, so a chart cannot
+disagree with the table beside it.
+
+| Chart | Where | Series |
+| --- | --- | --- |
+| Sessions created | Sessions screen | Sessions per local day for the last 7 days, from `created_at` |
+| Sessions by status | Sessions screen | Stored status counts, from the session list |
+| Case verdicts | Reports screen | Stored `passed`/`failed`/`skipped`/`pending` counts of the latest plan |
+| Step duration | Reports screen | `duration_ms` of each recorded step, oldest first |
+
+Charts render only when there is something to show: the session charts need at least one stored
+session, a day with no session is a real zero in the 7-day chart, and a session with no steps says so
+instead of drawing an empty axis. Series colours come from `--chart-*` tokens defined for the dark
+and light themes, so they match the badges and stay readable in both. Bars and slices do not animate:
+the values are a report, not a transition, and instant drawing also works in a background tab where
+animation frames are paused.
 
 ---
 

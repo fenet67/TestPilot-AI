@@ -105,8 +105,10 @@ frontend/src/
   App.tsx           composition only: layout + which dialog is open
   components/       presentational; receive data as props, never fetch
   components/ui/    vendored shadcn-style primitives (button, card, dialog, table…)
-  hooks/            use-health (poll), use-sessions (load, refresh, local insert)
+  components/charts.tsx    Recharts cards fed by lib/chart-data.ts      [Day 17]
+  hooks/            use-health (poll), use-sessions (load, refresh, local insert), use-report
   lib/api.ts        the only module that knows the HTTP contract
+  lib/chart-data.ts pure derivations from stored rows into chart series  [Day 17]
   index.css         design tokens exposed to Tailwind through @theme
 ```
 
@@ -135,6 +137,16 @@ built after the session has finished, and keeps the rule that code decides facts
 the model explains them. A report is one row per case: generating again updates it,
 and a new verdict or analysis deletes it, because the report would quote a result
 that no longer exists.
+
+Day 17 adds charts where the rows already exist. Recharts was scheduled for this day, and the only
+way to keep the "evidence over opinion" rule is to plot values the two screens already loaded:
+`use-sessions` feeds the Sessions screen charts (sessions per local day for the last 7 days, counts by
+stored status) and `use-report` feeds the Reports screen charts (case verdicts, recorded step
+durations). `lib/chart-data.ts` holds the derivations as pure functions, so no route, endpoint or
+service changed for a chart. Empty data draws no chart rather than a fake baseline: the session
+charts need at least one session, and a session with no steps says so. Colours come from the
+`--chart-*` tokens defined for dark and light themes, and bars and slices do not animate — the values
+are a report, not a transition.
 
 Day 6 persists sessions in PostgreSQL. `app/db/session.py` builds one engine from `DATABASE_URL` and a
 `sessionmaker`; `app/models/session.py` maps the `testing_sessions` table; and `SessionService` now
@@ -435,6 +447,12 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 14 | A new verdict clears the stored failure analysis | The explanation describes a verdict; once that verdict is replaced, keeping the old text would misreport the case |
 | 15 | The report screen is read-only | A report shows what was decided; planning, evaluating or analysing from a view would spend model budget on a page load and blur the difference between evidence and a new claim |
 | 15 | Screens are switched by state, not a router | Two screens and no deep links yet; a router would add URL surface nothing else asks for, and the Day 15 rule is to build what the screen needs |
+| 16 | Bug reports are assembled from stored rows, with no model call | Day 14 already asked the model for the explanation; a report built from rows is reproducible, needs no key and cannot drift from the analysis it quotes |
+| 16 | Only `application_bug` becomes a report | The other two classes describe the test or the tooling, not the site; a report is something the site's owner can act on |
+| 16 | A new verdict or analysis deletes stored reports | A report quotes a verdict and an explanation; keeping it after they are replaced would misreport the case |
+| 17 | Chart series are derived from rows the screen already loaded | A stats endpoint would be a second source of truth that could disagree with the table beside it; pure helpers in `lib/chart-data.ts` keep it inspectable |
+| 17 | No chart animation | The values are a report, not a transition; drawing immediately also shows the chart in a background tab where animation frames are paused |
+| 17 | Chart colours are theme tokens (`--chart-*`) | Dark and light themes change one token block, not the chart code, and series colours match the badges |
 
 ---
 
@@ -452,8 +470,8 @@ after a restart. Decisions are returned in that response but not stored as their
 no decision history to replay or evaluate later. A plan and its case verdicts are stored and the loop
 works its cases in order and revises the plan once when a case spends its allowance, but it does not
 evaluate as it goes, so a stored `failed` verdict never triggers anything. Failed cases can be
-classified and explained on request, but nothing runs that analysis automatically after a run, and
-nothing yet turns an `application_bug` into a bug report. Nothing collects screenshots as case evidence
+classified and explained on request, and an analysed application bug becomes a stored report on
+request, but nothing runs that analysis or report generation automatically after a run. Nothing collects screenshots as case evidence
 yet. Navigating to a URL the *operator* supplies has a
 known residual gap: DNS can change between our
 resolution and Chromium's (rebinding), and a browser-level private-network block is still the missing
@@ -465,8 +483,8 @@ One implementation consequence: document requests are fetched with redirects dis
 vetted, which means document bodies are buffered rather than streamed. That is fine for inspection and
 would need revisiting before any large downloadable is allowed.
 
-The dashboard reads sessions and health only. There is no chart yet because no run produces a series
-to plot (Recharts arrives Day 17), no routing, no auth and no frontend test suite — the API tests are
-the contract tests. Its create form can only send what `SessionCreate` accepts, and the server still
-decides whether the target is allowed. Nothing on the dashboard claims a session has run: status is
-whatever the service stored, which today is always `created`.
+The dashboard reads sessions and health; the Reports screen reads the latest plan, its steps and its
+bug reports. The charts added on Day 17 plot those same rows and add no endpoint. There is no routing,
+no auth and no frontend test suite — the API tests are the contract tests. The create form can only
+send what `SessionCreate` accepts, and the server still decides whether the target is allowed.
+Nothing on the dashboard claims a session has run: status is whatever the service stored.

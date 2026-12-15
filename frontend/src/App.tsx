@@ -1,6 +1,7 @@
 import { Activity, CheckCircle2, FlaskConical, TriangleAlert } from 'lucide-react'
 import { useMemo, useState } from 'react'
 
+import { SessionsCharts } from '@/components/charts'
 import { NewSessionDialog } from '@/components/new-session-dialog'
 import { ReportsScreen } from '@/components/reports-screen'
 import { SessionDetailDialog } from '@/components/session-detail-dialog'
@@ -76,7 +77,8 @@ export default function App() {
                 </h1>
                 <p className="max-w-2xl text-[13px] text-muted-foreground">
                   Each session is one target plus one objective, run inside the limits the server
-                  enforces. Counts below are derived from the API, not stored separately.
+                  enforces. Counts and charts below are derived from the API, not stored
+                  separately.
                 </p>
               </div>
 
@@ -111,6 +113,10 @@ export default function App() {
                 />
               </div>
 
+              {sessions.sessions.length > 0 && (
+                <SessionsCharts sessions={sessions.sessions} />
+              )}
+
               <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_300px]">
                 <SessionsPanel
                   state={sessions}
@@ -131,7 +137,7 @@ export default function App() {
                 <p className="max-w-2xl text-[13px] text-muted-foreground">
                   Read only: the stored plan, each case verdict, the failure analysis the code
                   classified, the bug reports built from it, and the steps the browser recorded.
-                  Nothing here calls the model.
+                  The charts plot those stored values; nothing here calls the model.
                 </p>
               </div>
 

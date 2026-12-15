@@ -22,6 +22,14 @@
   --info: #8fb3ff;
   --ring: rgba(244, 201, 214, 0.55);
 
+  /* Chart series colours: same family as the badges, readable on the dark card. */
+  --chart-1: #f4c9d6;
+  --chart-2: #6ee7b7;
+  --chart-3: #fcd34d;
+  --chart-4: #fda4af;
+  --chart-5: #8fb3ff;
+  --chart-muted: #9c8a84;
+
   color-scheme: dark;
 }
 
@@ -40,6 +48,14 @@
     --primary-foreground: #f5f0e6;
     --info: #2c5fd0;
     --ring: rgba(62, 39, 35, 0.35);
+
+    /* Deeper series colours so a fill stays readable on the ivory card. */
+    --chart-1: #d9879b;
+    --chart-2: #2f9e77;
+    --chart-3: #c98a1a;
+    --chart-4: #d05666;
+    --chart-5: #2c5fd0;
+    --chart-muted: #a89a93;
 
     color-scheme: light;
   }

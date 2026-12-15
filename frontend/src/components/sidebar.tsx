@@ -59,9 +59,9 @@ export function Sidebar({ health, view, onNavigate }: SidebarProps) {
       <div className="mt-auto flex flex-col gap-3 border-t border-border px-5 py-4">
         <HealthPill state={health} />
         <p className="text-[11px] text-muted-foreground">
-          Day 16 · Bug reports
+          Day 17 · Charts
           <br />
-          Plans, evidence and reports are stored in PostgreSQL.
+          Charts plot stored rows; no series is invented.
         </p>
       </div>
     </aside>

@@ -1,6 +1,7 @@
 import { AlertTriangle, Bug, FileText, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 
+import { ReportCharts } from '@/components/charts'
 import { CaseStatusBadge, PlanStatusBadge, StatusBadge } from '@/components/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -228,6 +229,8 @@ function ReportBody({
           </p>
         </CardContent>
       </Card>
+
+      <ReportCharts cases={cases} steps={steps} />
 
       {(bugReports.reports.length > 0 || analysedBugs > 0) && (
         <BugReportsCard reports={bugReports.reports} analysedBugs={analysedBugs} />
