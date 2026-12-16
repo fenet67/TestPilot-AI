@@ -47,11 +47,13 @@ from app.llm.evaluations import (
 from app.llm.plans import PLAN_INSTRUCTIONS, PLAN_SCHEMA, PLAN_SCHEMA_NAME, parse_plan
 from app.llm.prompts import (
     build_evaluation_input,
+    build_knowledge_query,
     build_plan_input,
     select_evidence_steps,
 )
 from app.models.bug import BugReportRow
 from app.models.plan import SessionPlan, SessionTestCase
+from app.schemas.knowledge import KnowledgeNote
 from app.schemas.plans import (
     PlanCaseStatus,
     PlanDetail,
@@ -61,6 +63,7 @@ from app.schemas.plans import (
     TestPlan,
 )
 from app.schemas.session import SessionStatus
+from app.services.knowledge import KnowledgeService
 from app.services.runs import SessionRunService, get_run_service
 from app.services.sessions import SessionService, _as_utc, get_session_service
 
@@ -75,12 +78,16 @@ class PlanService:
         run_service: SessionRunService,
         client: StructuredClient,
         session_factory: sessionmaker[Session],
+        knowledge: KnowledgeService | None = None,
         now: Callable[[], datetime] | None = None,
     ) -> None:
         self._sessions = session_service
         self._runs = run_service
         self._client = client
         self._session_factory = session_factory
+        # Day 18: when present, the plan prompt receives the notes most similar to the
+        # objective and the page. ``None`` keeps a plan service without retrieval.
+        self._knowledge = knowledge
         self._now = now or (lambda: datetime.now(UTC))
 
     async def plan(self, session_id: UUID) -> SessionPlanResponse:
@@ -95,14 +102,20 @@ class PlanService:
                 f"Session '{session_id}' has no page observation to plan from yet."
             )
 
+        notes: list[KnowledgeNote] = []
+        if self._knowledge is not None:
+            notes = await self._knowledge.search(build_knowledge_query(session, steps))
+
         raw = await self._client.generate_structured(
             instructions=PLAN_INSTRUCTIONS,
-            content=build_plan_input(session, steps),
+            content=build_plan_input(session, steps, reference_notes=notes),
             schema=PLAN_SCHEMA,
             schema_name=PLAN_SCHEMA_NAME,
         )
         parsed = parse_plan(raw)
-        plan_row, case_rows = self._store_plan(session_id, parsed)
+        plan_row, case_rows = self._store_plan(
+            session_id, parsed, [note.title for note in notes]
+        )
         return _to_response(session_id, plan_row, case_rows)
 
     def get_plan(self, session_id: UUID) -> SessionPlanResponse:
@@ -156,7 +169,7 @@ class PlanService:
         return _to_response(session_id, plan_row, case_rows)
 
     def _store_plan(
-        self, session_id: UUID, plan: TestPlan
+        self, session_id: UUID, plan: TestPlan, knowledge_note_titles: list[str]
     ) -> tuple[SessionPlan, list[SessionTestCase]]:
         """Append a new plan version and its cases in one transaction."""
         now = self._now()
@@ -173,6 +186,7 @@ class PlanService:
                 summary=plan.summary,
                 model=self._client.model,
                 evaluated_by_model=None,
+                knowledge_note_titles=knowledge_note_titles or None,
                 created_at=now,
             )
             db.add(plan_row)
@@ -245,12 +259,18 @@ class PlanService:
 
 _client = OpenAIResponsesClient()
 
-_plan_service = PlanService(
-    session_service=get_session_service(),
-    run_service=get_run_service(),
-    client=_client,
-    session_factory=SessionFactory,
-)
+def _plan_service_with_knowledge() -> PlanService:
+    """The process-wide plan service, retrieving knowledge notes (Day 18)."""
+    return PlanService(
+        session_service=get_session_service(),
+        run_service=get_run_service(),
+        client=_client,
+        session_factory=SessionFactory,
+        knowledge=KnowledgeService(session_factory=SessionFactory, client=_client),
+    )
+
+
+_plan_service = _plan_service_with_knowledge()
 
 
 def get_plan_service() -> PlanService:
@@ -272,6 +292,7 @@ def _to_response(
             summary=plan_row.summary,
             test_cases=[_to_case(row) for row in case_rows],
         ),
+        knowledge_note_titles=list(plan_row.knowledge_note_titles or []),
         created_at=_as_utc(plan_row.created_at),
     )
 

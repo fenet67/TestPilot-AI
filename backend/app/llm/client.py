@@ -76,6 +76,20 @@ class StructuredClient(Protocol):
     ) -> str: ...
 
 
+class EmbeddingClient(Protocol):
+    """What the knowledge service needs: one vector per text (Day 18).
+
+    ``embedding_model`` travels with every stored vector: two models produce
+    vectors that cannot be compared, so the retrieval skips a note embedded by a
+    different model instead of scoring it silently.
+    """
+
+    @property
+    def embedding_model(self) -> str: ...
+
+    async def embed(self, texts: list[str]) -> list[list[float]]: ...
+
+
 class OpenAIResponsesClient:
     """A Responses API client that always answers with one function call."""
 
@@ -103,11 +117,16 @@ class OpenAIResponsesClient:
         )
         # A plan is several cases of prose, so it needs its own, larger cap.
         self._plan_max_output_tokens = settings.OPENAI_PLAN_MAX_OUTPUT_TOKENS
+        self._embedding_model = settings.OPENAI_EMBEDDING_MODEL
         self._client: AsyncOpenAI | None = None
 
     @property
     def model(self) -> str:
         return self._model
+
+    @property
+    def embedding_model(self) -> str:
+        return self._embedding_model
 
     async def choose_tool(
         self,
@@ -163,6 +182,29 @@ class OpenAIResponsesClient:
         if not output:
             raise LLMRequestFailedError("The model returned no structured output.")
         return output
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        """Embed ``texts`` and return one vector per text, in input order."""
+        if not texts:
+            return []
+        client = self._ensure_client()
+        try:
+            response = await client.embeddings.create(
+                model=self._embedding_model, input=texts
+            )
+        except OpenAIError as exc:
+            raise LLMRequestFailedError(
+                f"The embedding request failed ({type(exc).__name__})."
+            ) from exc
+
+        # The provider returns the items with an index; sort so the order is ours.
+        ordered = sorted(response.data, key=lambda item: item.index)
+        vectors = [list(item.embedding) for item in ordered]
+        if len(vectors) != len(texts) or any(not vector for vector in vectors):
+            raise LLMRequestFailedError(
+                "The embedding response did not match the request."
+            )
+        return vectors
 
     def _ensure_client(self) -> AsyncOpenAI:
         """Build the SDK client on first use, or refuse with a clear 503."""

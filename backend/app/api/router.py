@@ -6,9 +6,10 @@ implemented, so ``main.py`` never changes again.
 
 from fastapi import APIRouter
 
-from app.api.routes import health, runs, sessions
+from app.api.routes import health, knowledge, runs, sessions
 
 api_router = APIRouter()
 api_router.include_router(health.router)
+api_router.include_router(knowledge.router)
 api_router.include_router(sessions.router)
 api_router.include_router(runs.router)

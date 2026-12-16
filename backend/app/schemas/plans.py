@@ -141,4 +141,10 @@ class SessionPlanResponse(BaseModel):
         default=None, description="The model that judged the cases, if any."
     )
     plan: PlanDetail
+    knowledge_note_titles: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Titles of the knowledge notes the plan prompt retrieved, best match first."
+        ),
+    )
     created_at: datetime

@@ -220,6 +220,11 @@ function ReportBody({
             </Meta>
             <Meta label="Planned by">{plan.model}</Meta>
             <Meta label="Evaluated by">{plan.evaluated_by_model ?? 'Not evaluated yet'}</Meta>
+            <Meta label="Plan notes">
+              {plan.knowledge_note_titles.length > 0
+                ? plan.knowledge_note_titles.join(', ')
+                : 'No note retrieved'}
+            </Meta>
             <Meta label="Plan created">
               {formatRelativeTime(plan.created_at)} · {formatAbsoluteTime(plan.created_at)}
             </Meta>

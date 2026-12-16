@@ -23,7 +23,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
+from app.llm.knowledge import MAX_PROMPT_NOTE_CHARS
 from app.schemas.failures import FailureClass
+from app.schemas.knowledge import KnowledgeNote
 from app.schemas.observation import PageObservation
 from app.schemas.plans import PlannedCase, SessionPlanResponse
 from app.schemas.session import SessionResponse
@@ -108,14 +110,39 @@ def build_decision_input(
     return json.dumps(payload, ensure_ascii=False)
 
 
-def build_plan_input(
+def build_knowledge_query(
     session: SessionResponse, steps: list[SessionStepResponse]
+) -> str:
+    """The text a knowledge search is scored against: the objective and the page.
+
+    Title, headings and button labels describe what the page is about, which is what
+    the notes are about too. The page text excerpt is left out: it is long, noisy and
+    can dominate a small keyword-free embedding score.
+    """
+    latest = _latest_observation(steps)
+    parts = [session.objective]
+    if latest is not None:
+        parts.append(latest.dom.title)
+        parts.extend(latest.dom.headings[:3])
+        parts.extend(latest.dom.buttons[:5])
+    return " ".join(part for part in parts if part)
+
+
+def build_plan_input(
+    session: SessionResponse,
+    steps: list[SessionStepResponse],
+    *,
+    reference_notes: list[KnowledgeNote] | None = None,
 ) -> str:
     """Assemble the user payload for a test plan, as compact JSON.
 
     A plan describes what to test, not what has been tried, so it does not need the
     step history: the objective, the limits and the page the run already observed are
     the whole input. That also keeps the plan request small and cheap.
+
+    ``reference_notes`` are the knowledge notes retrieved for this objective (Day 18):
+    a title and the content cut to the prompt budget. The list is always present, so
+    the payload has one shape whether or not any note matched.
     """
     latest = _latest_observation(steps)
     payload = {
@@ -127,8 +154,16 @@ def build_plan_input(
         },
         "available_actions": ["click", "fill", "press"],
         "page": None if latest is None else _page(latest),
+        "reference_notes": [
+            _reference_note(note) for note in (reference_notes or [])
+        ],
     }
     return json.dumps(payload, ensure_ascii=False)
+
+
+def _reference_note(note: KnowledgeNote) -> dict[str, str]:
+    """One retrieved note as the plan prompt sees it: title and bounded content."""
+    return {"title": note.title, "content": note.content[:MAX_PROMPT_NOTE_CHARS]}
 
 
 def select_evidence_steps(

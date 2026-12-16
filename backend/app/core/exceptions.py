@@ -116,6 +116,15 @@ class PlanNotFoundError(AppError):
         )
 
 
+class DuplicateKnowledgeNoteError(AppError):
+    """A knowledge note with the same title is already stored."""
+
+    status_code = 409
+
+    def __init__(self, title: str) -> None:
+        super().__init__(f"A knowledge note titled '{title}' already exists.")
+
+
 class LLMNotConfiguredError(AppError):
     """No model API key is configured, so no decision can be requested.
 

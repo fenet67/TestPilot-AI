@@ -69,11 +69,12 @@ app/
   schemas/        Pydantic models: the API contract, validated on the way out
   core/           configuration, logging, security utilities
   services/       business logic (sessions, runs; planning, evaluation, loop,
-                  failure analysis, bug reports)                       [Day 2, 7, 9–14, 16]
+                  failure analysis, bug reports, knowledge notes)      [Day 2, 7, 9–14, 16, 18]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
-  models/         ORM tables (sessions, steps, plans, cases, bug reports) [Day 6–7, 11, 16]
+  models/         ORM tables (sessions, steps, plans, cases, bug reports,
+                  knowledge notes)                                      [Day 6–7, 11, 16, 18]
 ```
 
 Rules:
@@ -147,6 +148,22 @@ service changed for a chart. Empty data draws no chart rather than a fake baseli
 charts need at least one session, and a session with no steps says so. Colours come from the
 `--chart-*` tokens defined for dark and light themes, and bars and slices do not animate — the values
 are a report, not a transition.
+
+Day 18 grounds the plan in a small knowledge base. `app/llm/knowledge.py` holds a reviewed
+seed corpus of black-box testing notes; `POST /knowledge` adds an operator note. Both are
+embedded once and stored in `knowledge_documents` with the model that embedded them.
+`PlanService.plan` calls `KnowledgeService.search` with the objective and the page's
+title, headings and button labels, gets back at most 3 notes with a positive cosine score,
+and puts them in the plan payload as `reference_notes` (content cut to 500 characters).
+The plan instructions mark them as guidance that never overrides the objective, the page
+evidence or the rules. The stored plan row keeps the retrieved titles, so the report says
+what the plan was grounded on. Ranking is a cosine score computed in Python over JSON
+vectors: the corpus is small, so there is no vector extension to install and the same
+code runs on PostgreSQL and SQLite. A note embedded by a different model is skipped.
+The seed notes are inserted lazily on the first list or search, so starting the app still
+needs no key. A plan service constructed without a knowledge service sends an empty list;
+that is the seam the earlier planner tests use. An embedding failure surfaces as the same
+`502`/`503` a model failure does: the plan call has one failure rule.
 
 Day 6 persists sessions in PostgreSQL. `app/db/session.py` builds one engine from `DATABASE_URL` and a
 `sessionmaker`; `app/models/session.py` maps the `testing_sessions` table; and `SessionService` now
@@ -453,6 +470,12 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 17 | Chart series are derived from rows the screen already loaded | A stats endpoint would be a second source of truth that could disagree with the table beside it; pure helpers in `lib/chart-data.ts` keep it inspectable |
 | 17 | No chart animation | The values are a report, not a transition; drawing immediately also shows the chart in a background tab where animation frames are paused |
 | 17 | Chart colours are theme tokens (`--chart-*`) | Dark and light themes change one token block, not the chart code, and series colours match the badges |
+| 18 | Knowledge is retrieved for the plan prompt as `reference_notes`, not for every decision | A plan is where strategy is chosen; a decision payload already carries the page and the plan, and adding notes to every step would repeat the same text on each model call |
+| 18 | Cosine ranking over JSON vectors in Python, no vector extension | The corpus is a few dozen notes; a brute-force score is inspectable, needs no PostgreSQL extension, and runs on SQLite in the tests |
+| 18 | Each note stores its embedding model; other-model notes are skipped | Vectors from two models are not comparable, and scoring them anyway would silently rank noise |
+| 18 | Seed notes are inserted lazily on first list or search | No startup hook and no key needed to boot the app; after the first call existing titles cost no embedding request |
+| 18 | Retrieved titles are stored on the plan row | The report can show what grounded a plan, and a later corpus change does not rewrite what that plan actually saw |
+| 18 | A plan service without a knowledge service sends `reference_notes: []` | Keeps the prompt shape fixed and lets the Day 10–17 tests run without an embedder |
 
 ---
 
@@ -488,3 +511,8 @@ bug reports. The charts added on Day 17 plot those same rows and add no endpoint
 no auth and no frontend test suite — the API tests are the contract tests. The create form can only
 send what `SessionCreate` accepts, and the server still decides whether the target is allowed.
 Nothing on the dashboard claims a session has run: status is whatever the service stored.
+
+The knowledge base added on Day 18 is read by planners and written by `POST /knowledge`; the
+dashboard has no screen for it, and the URL policy, browser containment and model-call bounds
+from section 7 are unchanged. The knowledge base is seeded from reviewed notes and operator
+input only: stored page text and model output are never ingested as notes automatically.

@@ -64,6 +64,7 @@ export type SessionPlan = {
   model: string
   evaluated_by_model: string | null
   plan: { summary: string; test_cases: PlannedCase[] }
+  knowledge_note_titles: string[]
   created_at: string
 }
 

@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     OPENAI_MAX_OUTPUT_TOKENS: int = 700
     # A test plan is several cases of prose, so it gets a larger cap than a decision.
     OPENAI_PLAN_MAX_OUTPUT_TOKENS: int = 1500
+    # Day 18: knowledge notes are embedded with their own model so that retrieval is
+    # cheap. Changing it means re-ingesting the corpus: vectors from two models are
+    # not comparable.
+    OPENAI_EMBEDDING_MODEL: str = "text-embedding-3-small"
 
     @property
     def cors_origins(self) -> list[str]:

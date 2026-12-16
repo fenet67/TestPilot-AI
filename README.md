@@ -8,7 +8,7 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 17 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 18 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
@@ -17,7 +17,8 @@ stored and judged case by case against the steps the run recorded, a bounded re-
 cannot be finished within its allowance, a failure analysis that classifies each failed case from its
 stored evidence while the model explains it, a report screen that reads the plan, the verdicts,
 the analysis and the steps back, a bug report assembled from every analysed application bug, and
-charts that plot the stored session list, case verdicts and step durations without inventing a point.
+charts that plot the stored session list, case verdicts and step durations without inventing a point,
+and a knowledge base of testing notes that the planner retrieves by similarity for each plan.
 Nothing below is claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
@@ -50,6 +51,7 @@ TestPilot-AI/
 │   │   │   ├── errors.py        # domain error → HTTP response mapping
 │   │   │   └── routes/
 │   │   │       ├── health.py    # GET /api/v1/health
+│   │   │       ├── knowledge.py # GET/POST /api/v1/knowledge
 │   │   │       ├── runs.py      # start / step / decide / run / finish a session
 │   │   │       └── sessions.py  # POST/GET /api/v1/sessions
 │   │   ├── browser/
@@ -69,12 +71,14 @@ TestPilot-AI/
 │   │   │   ├── client.py        # Responses API client + the DecisionClient/StructuredClient seams
 │   │   │   ├── evaluations.py   # case-verdict schema, instructions and parser
 │   │   │   ├── failures.py      # failure-explanation schema, instructions and parser
+│   │   │   ├── knowledge.py     # seed testing notes and their prompt bounds
 │   │   │   ├── plans.py         # test-plan JSON Schema, instructions and parser
 │   │   │   ├── prompts.py       # system instructions + bounded decision, plan and evidence payloads
 │   │   │   └── tools.py         # the four-tool contract + argument validation
 │   │   ├── models/
 │   │   │   ├── plan.py          # session_plans and session_test_cases tables
 │   │   │   ├── bug.py           # bug_reports table
+│   │   │   ├── knowledge.py     # knowledge_documents table
 │   │   │   ├── session.py       # testing_sessions table
 │   │   │   └── step.py          # session_steps table
 │   │   ├── schemas/
@@ -83,6 +87,7 @@ TestPilot-AI/
 │   │   │   ├── failures.py      # failure class and analysis response
 │   │   │   ├── bugs.py          # bug report and its severity
 │   │   │   ├── health.py        # API contract for health
+│   │   │   ├── knowledge.py     # knowledge note and its create payload
 │   │   │   ├── loop.py          # agent-loop request, iterations and stop reason
 │   │   │   ├── observation.py   # what the browser reported for one page
 │   │   │   ├── plans.py         # bounded test plan and its cases
@@ -92,6 +97,7 @@ TestPilot-AI/
 │   │       ├── agent_loop.py    # decide → perform → repeat, with deterministic stops
 │   │       ├── bugs.py          # assemble reports from analysed application bugs
 │   │       ├── failures.py      # classify failed cases, explain them from evidence
+│   │       ├── knowledge.py     # embed, store and retrieve knowledge notes
 │   │       ├── planner.py       # prompt + model call + validated decision
 │   │       ├── planning.py      # stored test plans and evidence-based case verdicts
 │   │       ├── runs.py          # live page per session: start, step, budgets, finish
@@ -104,7 +110,8 @@ TestPilot-AI/
 │   │       ├── 0003_create_session_plans.py
 │   │       ├── 0004_add_step_case_id.py
 │   │       ├── 0005_add_case_failure_analysis.py
-│   │       └── 0006_create_bug_reports.py
+│   │       ├── 0006_create_bug_reports.py
+│   │       └── 0007_add_knowledge_documents.py
 │   ├── alembic.ini
 │   ├── tests/
 │   │   ├── conftest.py
@@ -116,6 +123,7 @@ TestPilot-AI/
 │   │   ├── test_failures.py
 │   │   ├── test_plan_loop.py
 │   │   ├── test_health.py
+│   │   ├── test_knowledge.py
 │   │   ├── test_planning.py
 │   │   ├── test_navigation_policy.py
 │   │   ├── test_planner.py
@@ -157,6 +165,8 @@ drives, rather than in a package of its own.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/health` | Liveness: status, version, environment |
+| GET | `/api/v1/knowledge` | List knowledge notes (seed notes embedded on first call) |
+| POST | `/api/v1/knowledge` | Embed and store an operator knowledge note |
 | POST | `/api/v1/sessions` | Create a testing session (validates the target URL) |
 | GET | `/api/v1/sessions` | List sessions, newest first |
 | GET | `/api/v1/sessions/{id}` | Read one session |
@@ -541,6 +551,35 @@ animation frames are paused.
 
 ---
 
+## Knowledge notes (Day 18)
+
+Day 18 gives the planner a small knowledge base. A note is a short piece of black-box
+testing guidance: the reviewed seed corpus lives in `app/llm/knowledge.py`, and
+`POST /api/v1/knowledge` adds an operator note. Every note is embedded once and stored in
+`knowledge_documents` with the model that embedded it.
+
+When `/plan` runs, `KnowledgeService.search` embeds the objective plus the page title,
+headings and button labels, ranks the stored notes by cosine similarity and keeps the
+best 3 with a score above zero. They travel in the plan payload as `reference_notes`
+with each content cut to 500 characters, and the plan instructions say they are guidance
+only: they never override the objective, the page evidence or the rules. The plan row
+stores the retrieved titles (`knowledge_note_titles`), so the report says what the plan
+was grounded on.
+
+| Choice | Why |
+| --- | --- |
+| Cosine score over stored JSON vectors, in Python | The corpus is small; this needs no vector extension and runs on SQLite and PostgreSQL alike |
+| Seed notes inserted lazily on first list or search | No startup hook, and no key is needed to boot the app; existing titles cost no embedding call |
+| A note embedded by another model is skipped | Vectors from two models are not comparable; changing `OPENAI_EMBEDDING_MODEL` means re-ingesting |
+| Embedding failure is a `502`/`503`, like the plan call | The plan call has one failure rule: if its knowledge cannot be retrieved, the call fails the same way a model failure does |
+
+A plan service built without a knowledge service sends `reference_notes: []`, which keeps
+the existing planner tests and the payload shape unchanged. The `POST /knowledge` route
+returns `409` for a duplicate title, `502` when the embedding call fails and `503`
+without an API key.
+
+---
+
 ## Test plans and results (Days 10–11)
 
 `POST /sessions/{id}/plan` asks the model for the strategy the run should follow: a summary and 1–7
@@ -669,7 +708,8 @@ cd backend
   are compiled into the public bundle.
 - `OPENAI_API_KEY` is read server-side only, held as a `SecretStr`, and never returned by an API
   response or written to a log. An empty value is a valid state: `/decide`, `/plan` and
-  `/plan/evaluate` answer `503` instead of attempting a call.
+  `/plan/evaluate` answer `503` instead of attempting a call. `OPENAI_EMBEDDING_MODEL`
+  (default `text-embedding-3-small`) names the model that embeds knowledge notes.
 - Database credentials follow the same rule: server-side only, never in a response.
 
 ---

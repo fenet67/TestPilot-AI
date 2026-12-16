@@ -61,6 +61,9 @@ class SessionPlan(Base):
     model: Mapped[str] = mapped_column(String(100), nullable=False)
     # Null until an evaluation has run; the generation model stays on ``model``.
     evaluated_by_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Day 18: titles of the knowledge notes the plan prompt retrieved. Null when the
+    # plan was made before the knowledge base existed, or when no note matched.
+    knowledge_note_titles: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     def __repr__(self) -> str:

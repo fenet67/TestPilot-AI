@@ -19,6 +19,7 @@ from app.db.base import Base
 from app.main import app
 from app.models import (  # noqa: F401  (registers tables)
     BugReportRow,
+    KnowledgeDocumentRow,
     SessionPlan,
     SessionStep,
     SessionTestCase,
