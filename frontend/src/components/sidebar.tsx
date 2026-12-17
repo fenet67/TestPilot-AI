@@ -1,15 +1,16 @@
-import { FileText, FlaskConical, LayoutDashboard } from 'lucide-react'
+import { ClipboardCheck, FileText, FlaskConical, LayoutDashboard } from 'lucide-react'
 
 import { HealthPill } from '@/components/health-pill'
 import type { HealthState } from '@/hooks/use-health'
 import { cn } from '@/lib/utils'
 
 /** The screens that exist today. */
-export type View = 'sessions' | 'reports'
+export type View = 'sessions' | 'reports' | 'evaluation'
 
 const NAV_ITEMS = [
   { view: 'sessions', label: 'Sessions', icon: LayoutDashboard },
   { view: 'reports', label: 'Reports', icon: FileText },
+  { view: 'evaluation', label: 'Evaluation', icon: ClipboardCheck },
 ] as const
 
 type SidebarProps = {
@@ -59,9 +60,9 @@ export function Sidebar({ health, view, onNavigate }: SidebarProps) {
       <div className="mt-auto flex flex-col gap-3 border-t border-border px-5 py-4">
         <HealthPill state={health} />
         <p className="text-[11px] text-muted-foreground">
-          Day 18 · Knowledge
+          Day 19 · Evaluation
           <br />
-          Plans retrieve stored notes; the model grounds on them.
+          Outcome totals and four checks over stored results.
         </p>
       </div>
     </aside>

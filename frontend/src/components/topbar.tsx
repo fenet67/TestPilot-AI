@@ -20,7 +20,8 @@ export function Topbar({ health, view, isRefreshing, onRefresh, onCreate }: Topb
       <div className="flex items-center gap-2 text-[13px]">
         <span className="font-medium lg:hidden">TestPilot AI</span>
         <span className="hidden text-muted-foreground lg:inline">
-          Workspace / {view === 'reports' ? 'Reports' : 'Sessions'}
+          Workspace /{' '}
+          {view === 'reports' ? 'Reports' : view === 'evaluation' ? 'Evaluation' : 'Sessions'}
         </span>
         <span className="lg:hidden">
           <HealthPill state={health} />

@@ -8,7 +8,7 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 18 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 19 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
@@ -18,7 +18,9 @@ cannot be finished within its allowance, a failure analysis that classifies each
 stored evidence while the model explains it, a report screen that reads the plan, the verdicts,
 the analysis and the steps back, a bug report assembled from every analysed application bug, and
 charts that plot the stored session list, case verdicts and step durations without inventing a point,
-and a knowledge base of testing notes that the planner retrieves by similarity for each plan.
+a knowledge base of testing notes that the planner retrieves by similarity for each plan,
+and an evaluation that scores the stored results with outcome totals and four consistency
+checks over each session's latest plan.
 Nothing below is claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
@@ -50,6 +52,7 @@ TestPilot-AI/
 │   │   │   ├── router.py        # aggregates versioned routers
 │   │   │   ├── errors.py        # domain error → HTTP response mapping
 │   │   │   └── routes/
+│   │   │       ├── evaluation.py # GET /api/v1/evaluation
 │   │   │       ├── health.py    # GET /api/v1/health
 │   │   │       ├── knowledge.py # GET/POST /api/v1/knowledge
 │   │   │       ├── runs.py      # start / step / decide / run / finish a session
@@ -84,6 +87,7 @@ TestPilot-AI/
 │   │   ├── schemas/
 │   │   │   ├── actions.py       # the three validated browser actions
 │   │   │   ├── decisions.py     # one model proposal: action or finish
+│   │   │   ├── evaluation.py    # outcome totals, consistency checks, per-session rows
 │   │   │   ├── failures.py      # failure class and analysis response
 │   │   │   ├── bugs.py          # bug report and its severity
 │   │   │   ├── health.py        # API contract for health
@@ -96,6 +100,7 @@ TestPilot-AI/
 │   │   └── services/
 │   │       ├── agent_loop.py    # decide → perform → repeat, with deterministic stops
 │   │       ├── bugs.py          # assemble reports from analysed application bugs
+│   │       ├── evaluation.py    # score stored results with totals and four checks
 │   │       ├── failures.py      # classify failed cases, explain them from evidence
 │   │       ├── knowledge.py     # embed, store and retrieve knowledge notes
 │   │       ├── planner.py       # prompt + model call + validated decision
@@ -120,6 +125,7 @@ TestPilot-AI/
 │   │   ├── test_browser_engine.py
 │   │   ├── test_agent_loop.py
 │   │   ├── test_bugs.py
+│   │   ├── test_evaluation.py
 │   │   ├── test_failures.py
 │   │   ├── test_plan_loop.py
 │   │   ├── test_health.py
@@ -140,13 +146,14 @@ TestPilot-AI/
 │   │   ├── components/
 │   │   │   ├── ui/              # shadcn-style primitives (button, card, dialog, table…)
 │   │   │   ├── charts.tsx               # Recharts plots derived from stored rows
+│   │   │   ├── evaluation-screen.tsx    # totals, consistency checks, per-session rows
 │   │   │   ├── sessions-panel.tsx       # table + loading/empty/error states
 │   │   │   ├── reports-screen.tsx       # plan, verdicts, failure analysis, steps
 │   │   │   ├── new-session-dialog.tsx   # create form, wired to POST /sessions
 │   │   │   ├── session-detail-dialog.tsx
 │   │   │   ├── sidebar.tsx  topbar.tsx  stat-card.tsx
 │   │   │   └── status-badge.tsx  system-card.tsx  health-pill.tsx
-│   │   ├── hooks/               # use-health (polling), use-sessions, use-report
+│   │   ├── hooks/               # use-health (polling), use-sessions, use-report, use-evaluation
 │   │   ├── lib/                 # api.ts (typed client), chart-data.ts, format.ts, utils.ts
 │   │   └── index.css            # design tokens + Tailwind theme
 │   └── vite.config.ts           # React + Tailwind plugins, @/ alias
@@ -165,6 +172,7 @@ drives, rather than in a package of its own.
 | Method | Path | Purpose |
 | --- | --- | --- |
 | GET | `/api/v1/health` | Liveness: status, version, environment |
+| GET | `/api/v1/evaluation` | Outcome totals and four consistency checks over stored results |
 | GET | `/api/v1/knowledge` | List knowledge notes (seed notes embedded on first call) |
 | POST | `/api/v1/knowledge` | Embed and store an operator knowledge note |
 | POST | `/api/v1/sessions` | Create a testing session (validates the target URL) |
@@ -577,6 +585,35 @@ A plan service built without a knowledge service sends `reference_notes: []`, wh
 the existing planner tests and the payload shape unchanged. The `POST /knowledge` route
 returns `409` for a duplicate title, `502` when the embedding call fails and `503`
 without an API key.
+
+---
+
+## Evaluation (Day 19)
+
+`GET /api/v1/evaluation` scores the agent's stored results. It reads stored rows only —
+every session's latest plan and its case verdicts, the recorded steps, the stored failure
+analysis and the bug reports of that plan — so it calls no model, touches no page and
+needs no API key.
+
+| Group | Values |
+| --- | --- |
+| Outcome totals | Planned and evaluated plans, grounded plans, cases, passed/failed/skipped/pending, pass rate, the three failure classes, unanalysed failures, bug reports, steps |
+| Consistency checks | Four code rules over the same rows, each `passed`, `failed` or `not_applicable` with its checked and failed counts |
+| Per-session rows | The same verdict counts and pass rate for one session, its plan version and status, analysed failures, reports, steps, retrieved notes and how many checks it broke |
+
+The four checks are:
+
+1. `verdict_evidence` — every passed or failed verdict cites at least one step that exists in its session.
+2. `failure_class` — every stored failure class equals the class the evidence steps prove now (`classify_failure`).
+3. `analysis_scope` — a case that is not failed carries no failure class or explanation.
+4. `bug_reports` — every stored report belongs to a case of that plan that is failed and analysed as an `application_bug`.
+
+The pass rate is `passed / (passed + failed)`: a skipped case was not exercised, so it is a
+coverage gap, not a failure. It is `null` when no case has been decided. Only each
+session's latest plan version is evaluated; earlier versions are history. A check with
+nothing to examine is `not_applicable`, so an empty database does not look like a clean
+result. The Evaluation screen in the dashboard shows the same values and reloads them on
+request.
 
 ---
 

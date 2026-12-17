@@ -69,7 +69,8 @@ app/
   schemas/        Pydantic models: the API contract, validated on the way out
   core/           configuration, logging, security utilities
   services/       business logic (sessions, runs; planning, evaluation, loop,
-                  failure analysis, bug reports, knowledge notes)      [Day 2, 7, 9–14, 16, 18]
+                  failure analysis, bug reports, knowledge notes, result
+                  evaluation)                                           [Day 2, 7, 9–14, 16, 18–19]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
@@ -107,6 +108,7 @@ frontend/src/
   components/       presentational; receive data as props, never fetch
   components/ui/    vendored shadcn-style primitives (button, card, dialog, table…)
   components/charts.tsx    Recharts cards fed by lib/chart-data.ts      [Day 17]
+  components/evaluation-screen.tsx  totals + four checks + session rows  [Day 19]
   hooks/            use-health (poll), use-sessions (load, refresh, local insert), use-report
   lib/api.ts        the only module that knows the HTTP contract
   lib/chart-data.ts pure derivations from stored rows into chart series  [Day 17]
@@ -164,6 +166,16 @@ The seed notes are inserted lazily on the first list or search, so starting the 
 needs no key. A plan service constructed without a knowledge service sends an empty list;
 that is the seam the earlier planner tests use. An embedding failure surfaces as the same
 `502`/`503` a model failure does: the plan call has one failure rule.
+
+Day 19 adds an evaluation of the agent's stored results. `GET /evaluation` reads every
+session's latest plan, its case verdicts, recorded steps, stored analyses and bug reports,
+and returns outcome totals plus four consistency checks: verdicts cite existing steps,
+stored failure classes match what the evidence proves now, only failed cases carry an
+analysis, and every report describes an analysed application bug. The service calls no
+model and touches no page, so it works with no key and after the sessions finish. The
+pass rate counts passed out of passed plus failed, because a skipped case was not
+exercised; an empty database yields `not_applicable` checks rather than a false pass. The
+Evaluation screen in the dashboard renders the same summary and reloads it from the API.
 
 Day 6 persists sessions in PostgreSQL. `app/db/session.py` builds one engine from `DATABASE_URL` and a
 `sessionmaker`; `app/models/session.py` maps the `testing_sessions` table; and `SessionService` now
@@ -476,6 +488,11 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 18 | Seed notes are inserted lazily on first list or search | No startup hook and no key needed to boot the app; after the first call existing titles cost no embedding request |
 | 18 | Retrieved titles are stored on the plan row | The report can show what grounded a plan, and a later corpus change does not rewrite what that plan actually saw |
 | 18 | A plan service without a knowledge service sends `reference_notes: []` | Keeps the prompt shape fixed and lets the Day 10–17 tests run without an embedder |
+| 19 | The evaluation is computed on read from stored rows, not stored as its own table | Every number is derived from the rows it describes, so it cannot drift from them, and a new endpoint needs no migration |
+| 19 | Only the latest plan of each session is evaluated | Earlier versions are history; current verdicts, analyses and reports all belong to the latest version |
+| 19 | Skipped cases are excluded from the pass rate | A skipped case was not exercised, so counting it as not passed would mix coverage gaps with failures |
+| 19 | Consistency checks report `not_applicable` when nothing was examined | An empty database must not read as a clean bill of health |
+| 19 | The failure classification check re-runs `classify_failure` over the stored evidence | The class is a code fact, so it can be recomputed; a stored class that differs proves the rows no longer agree |
 
 ---
 
@@ -507,7 +524,10 @@ vetted, which means document bodies are buffered rather than streamed. That is f
 would need revisiting before any large downloadable is allowed.
 
 The dashboard reads sessions and health; the Reports screen reads the latest plan, its steps and its
-bug reports. The charts added on Day 17 plot those same rows and add no endpoint. There is no routing,
+bug reports; the Evaluation screen reads the stored-result summary from `GET /evaluation`. The charts
+added on Day 17 plot those same rows and add no endpoint. The evaluation runs no benchmark suite
+against a known fixture site, so it measures what the stored runs show, not the agent's accuracy
+against ground truth. There is no routing,
 no auth and no frontend test suite — the API tests are the contract tests. The create form can only
 send what `SessionCreate` accepts, and the server still decides whether the target is allowed.
 Nothing on the dashboard claims a session has run: status is whatever the service stored.

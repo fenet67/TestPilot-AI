@@ -31,8 +31,8 @@ from app.schemas.plans import PlannedCase
 from app.schemas.steps import SessionStepResponse
 from app.services.failures import (
     FailureService,
-    _evidence_for,
     get_failure_service,
+    select_failure_evidence,
 )
 from app.services.planning import PlanService, get_plan_service
 from app.services.runs import SessionRunService, get_run_service
@@ -442,7 +442,7 @@ def test_the_cap_keeps_every_cited_step_and_fills_the_rest_from_served() -> None
     )
     served = [_stored_step(index, case_id=case.case_id) for index in range(1, 7)]
 
-    evidence = _evidence_for(case, [*served, _stored_step(8)])
+    evidence = select_failure_evidence(case, [*served, _stored_step(8)])
 
     # The cited step is above the cap's sixth slot, so it must be kept first; the
     # remaining slots go to the steps the case served, in step order.

@@ -253,3 +253,65 @@ export function fetchBugReports(
 ): Promise<SessionBugReports> {
   return request<SessionBugReports>(`/sessions/${sessionId}/plan/bug-reports`, { signal })
 }
+
+export type EvaluationCheckStatus = 'passed' | 'failed' | 'not_applicable'
+
+export type EvaluationCheck = {
+  id: string
+  title: string
+  status: EvaluationCheckStatus
+  checked: number
+  failures: number
+  detail: string
+}
+
+export type SessionEvaluation = {
+  session_id: string
+  url: string
+  objective: string
+  session_status: SessionStatus
+  plan_status: PlanStatus | null
+  plan_version: number | null
+  cases: number
+  passed: number
+  failed: number
+  skipped: number
+  pending: number
+  pass_rate: number | null
+  analysed_failures: number
+  bug_reports: number
+  steps: number
+  knowledge_notes: number
+  check_failures: number
+}
+
+export type EvaluationTotals = {
+  sessions: number
+  planned_sessions: number
+  evaluated_plans: number
+  grounded_plans: number
+  cases: number
+  passed: number
+  failed: number
+  skipped: number
+  pending: number
+  pass_rate: number | null
+  application_bugs: number
+  test_assumptions: number
+  automation_errors: number
+  unanalysed_failures: number
+  bug_reports: number
+  steps: number
+}
+
+export type EvaluationSummary = {
+  generated_at: string
+  totals: EvaluationTotals
+  checks: EvaluationCheck[]
+  sessions: SessionEvaluation[]
+}
+
+/** Outcome totals and consistency checks over every stored session's latest plan. */
+export function fetchEvaluation(signal?: AbortSignal): Promise<EvaluationSummary> {
+  return request<EvaluationSummary>('/evaluation', { signal })
+}

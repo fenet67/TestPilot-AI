@@ -99,7 +99,9 @@ class FailureService:
             )
 
         steps = self._runs.list_steps(session_id)
-        steps_by_case = {case.case_id: _evidence_for(case, steps) for case in failed}
+        steps_by_case = {
+            case.case_id: select_failure_evidence(case, steps) for case in failed
+        }
         classes = {
             case.case_id: classify_failure(steps_by_case[case.case_id])
             for case in failed
@@ -184,7 +186,7 @@ def classify_failure(steps: list[SessionStepResponse]) -> FailureClass:
     return FailureClass.TEST_ASSUMPTION
 
 
-def _evidence_for(
+def select_failure_evidence(
     case: PlannedCase, steps: list[SessionStepResponse]
 ) -> list[SessionStepResponse]:
     """The steps that support a case: every cited step, then the ones it served.

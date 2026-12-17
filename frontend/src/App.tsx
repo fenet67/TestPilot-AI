@@ -2,6 +2,7 @@ import { Activity, CheckCircle2, FlaskConical, TriangleAlert } from 'lucide-reac
 import { useMemo, useState } from 'react'
 
 import { SessionsCharts } from '@/components/charts'
+import { EvaluationScreen } from '@/components/evaluation-screen'
 import { NewSessionDialog } from '@/components/new-session-dialog'
 import { ReportsScreen } from '@/components/reports-screen'
 import { SessionDetailDialog } from '@/components/session-detail-dialog'
@@ -126,6 +127,22 @@ export default function App() {
                 />
                 <SystemCard health={health.state} />
               </div>
+            </>
+          ) : view === 'evaluation' ? (
+            <>
+              <div className="flex flex-col gap-1">
+                <h1 className="flex items-center gap-2.5 text-xl font-semibold tracking-tight">
+                  <span aria-hidden="true" className="h-5 w-1 rounded-full bg-primary" />
+                  Evaluation
+                </h1>
+                <p className="max-w-2xl text-[13px] text-muted-foreground">
+                  Read only: outcome totals and four consistency checks computed by code from the
+                  latest stored plan of each session, its verdicts, steps and bug reports. Nothing
+                  here calls the model or touches a page.
+                </p>
+              </div>
+
+              <EvaluationScreen />
             </>
           ) : (
             <>
