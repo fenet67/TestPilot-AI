@@ -14,7 +14,7 @@ const TONE_CLASS: Record<Tone, string> = {
 
 type StatCardProps = {
   label: string
-  value: number
+  value: number | string
   hint: string
   icon: ComponentType<{ className?: string }>
   tone: Tone

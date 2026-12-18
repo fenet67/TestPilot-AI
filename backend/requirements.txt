@@ -17,3 +17,8 @@ alembic>=1.14,<2.0
 # Day 8: the decision model. Responses API + function calling. The SDK is only
 # imported by app/llm/; the API key lives in backend/.env, never here.
 openai>=2.0,<3.0
+
+# Day 20: background run jobs. Celery puts job ids on Redis; the job state itself
+# stays in PostgreSQL, so Redis holds nothing that needs to survive a restart.
+celery>=5.4,<6.0
+redis>=5.0,<7.0

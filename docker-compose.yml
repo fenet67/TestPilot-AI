@@ -1,0 +1,94 @@
+# TestPilot AI local stack (Day 20).
+#
+#   cp .env.example .env       # set POSTGRES_PASSWORD and, for model calls, OPENAI_API_KEY
+#   docker compose up --build
+#
+# Dashboard: http://127.0.0.1:8080   API: http://127.0.0.1:8000/api/v1/health
+#
+# Every published port binds to 127.0.0.1 only: the API still has no
+# authentication, and PostgreSQL and Redis are not published at all.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: testpilot
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-testpilot}
+      POSTGRES_DB: testpilot
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U testpilot -d testpilot"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build: ./backend
+    environment: &backend-env
+      ENVIRONMENT: production
+      DEBUG: "false"
+      DATABASE_URL: postgresql+psycopg://testpilot:${POSTGRES_PASSWORD:-testpilot}@db:5432/testpilot
+      REDIS_URL: redis://redis:6379/0
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      CORS_ORIGINS: http://localhost:8080,http://127.0.0.1:8080
+      RUN_MIGRATIONS: "1"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    # Chromium needs shared memory; the default 64 MB is not enough for pages.
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  worker:
+    build: ./backend
+    command: celery -A app.workers.celery_app:celery_app worker --loglevel=info --concurrency=1
+    environment:
+      <<: *backend-env
+      RUN_MIGRATIONS: "0"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

@@ -168,3 +168,36 @@ class RunDeadlineExceededError(SessionStateError):
             f"Session '{session_id}' exceeded its {max_duration_seconds}-second budget; "
             "finish the run."
         )
+
+
+class ActiveRunJobError(SessionStateError):
+    """The session already has a queued or running run job."""
+
+    def __init__(self, session_id: UUID) -> None:
+        super().__init__(
+            f"Session '{session_id}' already has a queued or running job; "
+            "wait for it to finish before queueing another."
+        )
+
+
+class RunJobNotFoundError(AppError):
+    """No run job exists with the requested id."""
+
+    status_code = 404
+
+    def __init__(self, job_id: UUID) -> None:
+        super().__init__(f"Run job '{job_id}' was not found.")
+
+
+class JobQueueUnavailableError(AppError):
+    """The job broker could not accept the task.
+
+    503: the service is correct, but the queue it depends on is not reachable.
+    """
+
+    status_code = 503
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The job queue is unavailable; check the Redis connection and try again."
+        )

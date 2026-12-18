@@ -40,6 +40,10 @@ class Settings(BaseSettings):
     # Echo generated SQL to the console. Off by default; useful when debugging a query.
     DB_ECHO: bool = False
 
+    # Day 20: the Celery broker. Redis carries job ids only; job state is stored in
+    # PostgreSQL. The app starts without Redis running; queueing a job answers 503.
+    REDIS_URL: str = "redis://127.0.0.1:6379/0"
+
     # Day 8: the decision model. The key is optional so the app, its docs and the
     # whole test suite run without one; ``/decide`` answers 503 until it is set.
     # A SecretStr keeps the value out of reprs, logs and tracebacks.

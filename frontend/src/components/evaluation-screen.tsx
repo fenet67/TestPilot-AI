@@ -69,8 +69,10 @@ export function EvaluationScreen() {
         />
         <StatCard
           label="Pass rate"
-          value={totals.pass_rate === null ? 0 : Math.round(totals.pass_rate * 100)}
-          hint={totals.pass_rate === null ? 'no case decided yet' : '% of decided cases'}
+          value={
+            totals.pass_rate === null ? '—' : `${Math.round(totals.pass_rate * 100)}%`
+          }
+          hint={totals.pass_rate === null ? 'no case decided yet' : 'passed of passed + failed'}
           icon={Activity}
           tone="warning"
         />
@@ -226,6 +228,11 @@ function SessionRows({ rows }: { rows: SessionEvaluation[] }) {
                       v{row.plan_version}
                     </span>
                     <PlanStatusBadge status={row.plan_status} />
+                    {row.knowledge_notes > 0 && (
+                      <span className="text-[11px] text-muted-foreground">
+                        {row.knowledge_notes} note{row.knowledge_notes === 1 ? '' : 's'}
+                      </span>
+                    )}
                   </span>
                 )}
               </TableCell>

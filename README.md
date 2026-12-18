@@ -8,7 +8,7 @@ test strategy, generates structured test cases, executes them with Playwright, e
 observable evidence, and produces bug reports backed by screenshots, console errors and network
 failures.
 
-**Status:** Day 19 of a 21-day build — foundation, the testing-session API, the Playwright browser
+**Status:** Day 20 of a 21-day build — foundation, the testing-session API, the Playwright browser
 engine with its validated actions, the dashboard that reads them, PostgreSQL persistence, runnable
 sessions that keep a live page across validated steps under hard budgets, a decision layer that asks
 the model for exactly one validated tool call, an agent loop that follows the stored plan case by case
@@ -19,8 +19,9 @@ stored evidence while the model explains it, a report screen that reads the plan
 the analysis and the steps back, a bug report assembled from every analysed application bug, and
 charts that plot the stored session list, case verdicts and step durations without inventing a point,
 a knowledge base of testing notes that the planner retrieves by similarity for each plan,
-and an evaluation that scores the stored results with outcome totals and four consistency
-checks over each session's latest plan.
+an evaluation that scores the stored results with outcome totals and four consistency
+checks over each session's latest plan, and a Redis/Celery run-job queue with a Docker Compose
+stack for PostgreSQL, Redis, the API, the worker and the dashboard.
 Nothing below is claimed to work until it is implemented, tested and recorded in the daily report.
 
 ---
@@ -34,7 +35,7 @@ Nothing below is claimed to work until it is implemented, tested and recorded in
 | Browser automation | Playwright (Chromium) | Day 3 |
 | Database | PostgreSQL + SQLAlchemy + Alembic | Day 6 |
 | AI | OpenAI Responses API, function calling, Structured Outputs | Day 8–14 |
-| Jobs | Redis + Celery | Day 20 (if needed) |
+| Jobs | Redis + Celery | Day 20 |
 | Deployment | Docker Compose | Day 20 |
 
 Dependencies are added on the day they are needed, not up front.
@@ -54,6 +55,7 @@ TestPilot-AI/
 │   │   │   └── routes/
 │   │   │       ├── evaluation.py # GET /api/v1/evaluation
 │   │   │       ├── health.py    # GET /api/v1/health
+│   │   │       ├── jobs.py      # POST/GET /api/v1/sessions/{id}/run-jobs, GET /api/v1/run-jobs/{id}
 │   │   │       ├── knowledge.py # GET/POST /api/v1/knowledge
 │   │   │       ├── runs.py      # start / step / decide / run / finish a session
 │   │   │       └── sessions.py  # POST/GET /api/v1/sessions
@@ -82,6 +84,7 @@ TestPilot-AI/
 │   │   │   ├── plan.py          # session_plans and session_test_cases tables
 │   │   │   ├── bug.py           # bug_reports table
 │   │   │   ├── knowledge.py     # knowledge_documents table
+│   │   │   ├── run_job.py       # run_jobs table
 │   │   │   ├── session.py       # testing_sessions table
 │   │   │   └── step.py          # session_steps table
 │   │   ├── schemas/
@@ -91,6 +94,7 @@ TestPilot-AI/
 │   │   │   ├── failures.py      # failure class and analysis response
 │   │   │   ├── bugs.py          # bug report and its severity
 │   │   │   ├── health.py        # API contract for health
+│   │   │   ├── jobs.py          # run-job request, status and response
 │   │   │   ├── knowledge.py     # knowledge note and its create payload
 │   │   │   ├── loop.py          # agent-loop request, iterations and stop reason
 │   │   │   ├── observation.py   # what the browser reported for one page
@@ -102,11 +106,16 @@ TestPilot-AI/
 │   │       ├── bugs.py          # assemble reports from analysed application bugs
 │   │       ├── evaluation.py    # score stored results with totals and four checks
 │   │       ├── failures.py      # classify failed cases, explain them from evidence
+│   │       ├── jobs.py          # store, publish and update run jobs
 │   │       ├── knowledge.py     # embed, store and retrieve knowledge notes
 │   │       ├── planner.py       # prompt + model call + validated decision
 │   │       ├── planning.py      # stored test plans and evidence-based case verdicts
 │   │       ├── runs.py          # live page per session: start, step, budgets, finish
 │   │       └── sessions.py      # session logic: validation, queries, persistence
+│   │   └── workers/
+│   │       ├── celery_app.py    # Celery app on Redis; queue "runs", acks late
+│   │       ├── runner.py        # run one stored job through the agent loop
+│   │       └── tasks.py         # execute_run_job Celery task
 │   ├── alembic/
 │   │   ├── env.py               # reads DATABASE_URL from app settings
 │   │   └── versions/
@@ -116,8 +125,12 @@ TestPilot-AI/
 │   │       ├── 0004_add_step_case_id.py
 │   │       ├── 0005_add_case_failure_analysis.py
 │   │       ├── 0006_create_bug_reports.py
-│   │       └── 0007_add_knowledge_documents.py
+│   │       ├── 0007_add_knowledge_documents.py
+│   │       └── 0008_create_run_jobs.py
 │   ├── alembic.ini
+│   ├── Dockerfile               # API + worker image with Chromium
+│   ├── docker-entrypoint.sh     # runs migrations when RUN_MIGRATIONS=1
+│   ├── .dockerignore
 │   ├── tests/
 │   │   ├── conftest.py
 │   │   ├── test_action_specs.py
@@ -129,6 +142,7 @@ TestPilot-AI/
 │   │   ├── test_failures.py
 │   │   ├── test_plan_loop.py
 │   │   ├── test_health.py
+│   │   ├── test_jobs.py
 │   │   ├── test_knowledge.py
 │   │   ├── test_planning.py
 │   │   ├── test_navigation_policy.py
@@ -156,16 +170,21 @@ TestPilot-AI/
 │   │   ├── hooks/               # use-health (polling), use-sessions, use-report, use-evaluation
 │   │   ├── lib/                 # api.ts (typed client), chart-data.ts, format.ts, utils.ts
 │   │   └── index.css            # design tokens + Tailwind theme
+│   ├── Dockerfile               # npm build → nginx runtime
+│   ├── nginx.conf               # SPA fallback + /api proxy to the api service
+│   ├── .dockerignore
 │   └── vite.config.ts           # React + Tailwind plugins, @/ alias
+├── docker-compose.yml           # db, redis, api, worker, frontend (Day 20)
+├── .env.example                 # compose secrets template (POSTGRES_PASSWORD, OPENAI_API_KEY)
 ├── docs/
 │   └── architecture.md
 ├── logs/  artifacts/            # git-ignored runtime output
 └── README.md
 ```
 
-As the project grows, `backend/app/` gains `reporting/` (evidence and bug reports) and `workers/`
-(background jobs). The execution loop lives in `services/agent_loop.py`, beside the run shell it
-drives, rather than in a package of its own.
+The execution loop lives in `services/agent_loop.py`, beside the run shell it drives, rather than in
+a package of its own. `workers/` holds only the Day 20 job plumbing: the Celery app, the task and the
+runner that calls the loop.
 
 ### API surface
 
@@ -190,6 +209,9 @@ drives, rather than in a package of its own.
 | POST | `/api/v1/sessions/{id}/plan/bug-reports` | Build and store one bug report per analysed application bug |
 | GET | `/api/v1/sessions/{id}/plan/bug-reports` | Read the stored reports of the latest plan |
 | POST | `/api/v1/sessions/{id}/run` | Run the agent loop, working the stored plan's cases in order and re-planning once when a case cannot be finished; closes the session when it stops |
+| POST | `/api/v1/sessions/{id}/run-jobs` | Queue the agent loop as a background job; returns `202` with the queued job |
+| GET | `/api/v1/sessions/{id}/run-jobs` | List a session's run jobs, newest first |
+| GET | `/api/v1/run-jobs/{job_id}` | Read one job's status, stop reason, iteration count and error |
 
 Sessions are stored in PostgreSQL, and the schema is owned by Alembic migrations (run
 `alembic upgrade head` before starting the API). Error bodies use FastAPI's standard
@@ -206,6 +228,10 @@ without a stored plan, a `409` when no step has been performed yet, and `502`/`5
 `/plan/failures` is a `404` without a stored plan, a `409` when the plan has no failed case, and
 `502`/`503` like the other model calls. `/plan/bug-reports` is a `404` without a stored plan and a
 `409` when the plan has no analysed application bug; it calls no model, so it has no `502`/`503`.
+`POST /sessions/{id}/run-jobs` answers `202` with the queued job, `404` for an unknown session, `409`
+when the session is not running or already has a queued or running job, and `503` when the Redis
+broker refuses the task (the stored job is then marked `failed`). `GET /run-jobs/{id}` is a `404`
+for an unknown job.
 
 ---
 
@@ -617,6 +643,51 @@ request.
 
 ---
 
+## Run jobs and Docker Compose (Day 20)
+
+Day 20 moves long runs off the HTTP request and puts the stack in containers.
+`POST /sessions/{id}/run-jobs` stores a `run_jobs` row and sends its id to a Celery worker
+through Redis; the call returns `202` at once. The worker runs the same
+`AgentLoopService.run` that `/run` uses — same planner, same run-service checks — then records
+the outcome on the job row. `GET /run-jobs/{job_id}` and `GET /sessions/{id}/run-jobs` report
+`queued`, `running`, `succeeded` or `failed`, with `stop_reason` and `iterations` once it
+succeeded, or a short `error` when it failed. Steps, verdicts and reports are still read from
+the endpoints that own them.
+
+| Piece | File | Responsibility |
+| --- | --- | --- |
+| Table | `app/models/run_job.py` | `run_jobs`: status, iteration cap, stop reason, error, timestamps |
+| Service | `app/services/jobs.py` | Enqueue (running session, one active job), publish, update, read |
+| Worker | `app/workers/` | Celery app on Redis; `execute_run_job` task; runner around the loop |
+| Schema | `alembic/versions/0008_…` | Creates `run_jobs` with a partial unique active-job index |
+| Stack | `docker-compose.yml` | PostgreSQL, Redis, API, worker, nginx frontend |
+
+Rules and choices:
+
+- **Job state is a PostgreSQL row; Redis carries only the job id.** A Redis restart cannot lose the
+  answer to "did this run finish".
+- **One queued or running job per session**, enforced by a partial unique index as well as the service
+  check; a second enqueue is a `409`.
+- **A broker failure is a `503` and a `failed` job row** with a short reason — never a job stuck in
+  `queued` with no worker coming.
+- **The worker holds no extra power.** It imports the same services the API uses and calls the same
+  loop; budgets, locks and action validation are unchanged.
+- **The synchronous `/run` stays.** It is still the simplest local call and the contract tests cover
+  it; the queue is for callers who do not want to hold a request open.
+
+What is still not there: progress streaming, mid-flight cancellation, and recovery of a job left
+`running` by a crashed worker (the row shows the truth; an operator must clear it). The dashboard
+has no job button yet — it is read-only — so jobs are created with the API for now.
+
+Compose details: the API container runs migrations on start and publishes `127.0.0.1:8000`; the
+worker waits for the API health check; nginx serves the built dashboard on `127.0.0.1:8080` and
+proxies `/api/` to the API so the browser uses one origin. Both backend containers bake Chromium
+into the image and run as a non-root user; `shm_size` is raised for Chromium. Docker was not
+installed on the build machine, so the Compose file was not run there — treat the first
+`docker compose up --build` as its check.
+
+---
+
 ## Test plans and results (Days 10–11)
 
 `POST /sessions/{id}/plan` asks the model for the strategy the run should follow: a summary and 1–7
@@ -685,7 +756,22 @@ for both once the evidence exists.
 
 ## Getting started
 
-Requirements: Python 3.13+, Node 20+, Git, PostgreSQL 16+.
+Requirements: Python 3.13+, Node 20+, Git, PostgreSQL 16+. Docker with Compose is optional and is
+the quickest way to run the whole stack.
+
+### Docker Compose (Day 20)
+
+```bash
+cp .env.example .env          # set POSTGRES_PASSWORD and, for model calls, OPENAI_API_KEY
+docker compose up --build
+```
+
+- Dashboard: http://127.0.0.1:8080 (nginx serves the built bundle and proxies `/api/` to the API)
+- API: http://127.0.0.1:8000/api/v1/health
+- The `api` container runs `alembic upgrade head` before starting; the `worker` waits for the API
+  health check. Published ports bind to `127.0.0.1` only; PostgreSQL and Redis are not published.
+
+Then the manual setup from scratch:
 
 ### Backend
 
@@ -748,6 +834,10 @@ cd backend
   `/plan/evaluate` answer `503` instead of attempting a call. `OPENAI_EMBEDDING_MODEL`
   (default `text-embedding-3-small`) names the model that embeds knowledge notes.
 - Database credentials follow the same rule: server-side only, never in a response.
+- `REDIS_URL` (default `redis://127.0.0.1:6379/0`) is the Celery broker. It carries only job ids;
+  job state lives in PostgreSQL. The API starts without Redis; queueing a job answers `503`.
+- For Docker Compose, the root `.env` (template: `.env.example`) supplies `POSTGRES_PASSWORD` and
+  `OPENAI_API_KEY`; the images contain no secrets and never copy `.env` (see `.dockerignore`).
 
 ---
 
@@ -764,8 +854,10 @@ schema, and Pydantic checks the same shape again before anything is stored or ex
 only reachable capabilities are the three validated actions, and its proposals are validated before
 they are returned, let alone executed. Page text is passed as untrusted data with an explicit
 instruction to ignore anything inside it; the model cannot set timeouts, and `store=False` keeps each
-request off the provider's side. There is no authentication yet — the API is a local development
-surface and must not be exposed publicly before Day 20.
+request off the provider's side. There is still no authentication — the API is a local development
+surface and must not be exposed publicly. Docker Compose publishes the API and dashboard on
+`127.0.0.1` only and does not publish PostgreSQL or Redis; containers run as a non-root user. A queued
+job is a stored UUID: the worker accepts only that id and runs the same validated loop and budgets.
 
 ---
 

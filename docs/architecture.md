@@ -70,12 +70,13 @@ app/
   core/           configuration, logging, security utilities
   services/       business logic (sessions, runs; planning, evaluation, loop,
                   failure analysis, bug reports, knowledge notes, result
-                  evaluation)                                           [Day 2, 7, 9–14, 16, 18–19]
+                  evaluation, run jobs)                                 [Day 2, 7, 9–14, 16, 18–20]
+  workers/        Celery app, task and runner for queued run jobs       [Day 20]
   agent/          the execution loop and its state machine             [later]
   browser/        Playwright engine (episodes, observation, actions)   [Day 3–7]
   db/             engine, declarative base, session factory            [Day 6]
   models/         ORM tables (sessions, steps, plans, cases, bug reports,
-                  knowledge notes)                                      [Day 6–7, 11, 16, 18]
+                  knowledge notes, run jobs)                            [Day 6–7, 11, 16, 18, 20]
 ```
 
 Rules:
@@ -176,6 +177,18 @@ model and touches no page, so it works with no key and after the sessions finish
 pass rate counts passed out of passed plus failed, because a skipped case was not
 exercised; an empty database yields `not_applicable` checks rather than a false pass. The
 Evaluation screen in the dashboard renders the same summary and reloads it from the API.
+
+Day 20 moves long runs to a worker and the stack into containers. `POST /sessions/{id}/run-jobs`
+writes one `run_jobs` row as `queued` and sends its id to Celery on Redis; `GET /run-jobs/{id}`
+reports `queued`, `running`, `succeeded` or `failed` with the stop reason and iteration count.
+The worker runs `AgentLoopService.run` — the same loop, planner and run-service checks as `/run` —
+and records the outcome; the runner releases the episode and stops Chromium in a `finally` block.
+Job state stays in PostgreSQL so a Redis restart cannot lose it, and a partial unique index keeps
+one active job per session. A broker failure marks the row `failed` and answers `503` rather than
+leaving a job queued with no worker coming. The publisher is injected, so the refusal and broker
+paths are tested without Redis. Docker Compose adds PostgreSQL, Redis, the API, the worker and an
+nginx frontend that proxies `/api/` on one origin; published ports bind to `127.0.0.1` only because
+there is still no authentication. The synchronous `/run` remains for local use.
 
 Day 6 persists sessions in PostgreSQL. `app/db/session.py` builds one engine from `DATABASE_URL` and a
 `sessionmaker`; `app/models/session.py` maps the `testing_sessions` table; and `SessionService` now
@@ -493,20 +506,26 @@ retention. Keys are read server-side as `SecretStr` and a missing key is a `503`
 | 19 | Skipped cases are excluded from the pass rate | A skipped case was not exercised, so counting it as not passed would mix coverage gaps with failures |
 | 19 | Consistency checks report `not_applicable` when nothing was examined | An empty database must not read as a clean bill of health |
 | 19 | The failure classification check re-runs `classify_failure` over the stored evidence | The class is a code fact, so it can be recomputed; a stored class that differs proves the rows no longer agree |
+| 20 | Job state is a PostgreSQL row; Redis carries only the job id | A broker restart cannot lose the answer to "did the run finish", and jobs are queried beside their session |
+| 20 | One active job per session, enforced by a partial unique index | The service check gives a clean `409`; the index keeps it true under two concurrent enqueues |
+| 20 | A broker failure stores a `failed` job and answers `503` | A queued row with no worker coming would look like slow progress forever; the failure is recorded where the caller polls |
+| 20 | The worker calls the same `AgentLoopService` as `/run` | Queueing changes where the loop runs, not what it may do: budgets, locks and action validation stay in one place |
+| 20 | Published ports bind to `127.0.0.1`; database and Redis are not published | There is no authentication yet, so the container stack must not widen the local surface |
 
 ---
 
 ## 9. Deliberately not built yet
 
-Redis, Celery, Docker, auth, LLM calls and browser actions all arrive on their scheduled days.
-Sessions, steps, plans and case results are persisted in PostgreSQL, but only the API process writes
-them and nothing yet moves a session between statuses on its own.
+Auth and deployment arrive on their scheduled days. Sessions, steps, plans, case results and run jobs
+are persisted in PostgreSQL; nothing yet moves a session between statuses on its own.
 
 The browser engine and its actions are reachable through `start`/`steps`/`finish`, `/decide` produces
 a validated proposal, and `/run` executes decisions — in the order of the stored plan, when there is one
 — until the model finishes or a limit stops it.
-That loop still lives inside one HTTP request: it cannot be streamed, cancelled mid-flight or resumed
-after a restart. Decisions are returned in that response but not stored as their own rows, so there is
+`/run` still lives inside one HTTP request: it cannot be streamed or cancelled mid-flight.
+`POST /sessions/{id}/run-jobs` moves the same loop to a Celery worker (Day 20), but progress is not
+streamed, a running job cannot be cancelled, and a job left `running` by a crashed worker is not
+reaped automatically — the row stays `running` until an operator clears it. Decisions are returned in that response but not stored as their own rows, so there is
 no decision history to replay or evaluate later. A plan and its case verdicts are stored and the loop
 works its cases in order and revises the plan once when a case spends its allowance, but it does not
 evaluate as it goes, so a stored `failed` verdict never triggers anything. Failed cases can be
